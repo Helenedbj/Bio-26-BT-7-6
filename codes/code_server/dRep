@@ -1,0 +1,31 @@
+#!/usr/bin/bash -l
+#SBATCH --job-name=dRep
+#SBATCH --output=dRep_%j.out
+#SBATCH --error=dRep_%j.err
+#SBATCH --cpus-per-task=16
+#SBATCH --mem=64G
+#SBATCH --mail-type=ALL
+#SBATCH --mail-user=bio-26-BT-7-6@student.aau.dk
+#SBATCH --time=6:00:00
+
+set -euo pipefail
+set -x
+
+SIF=/home/bio.aau.dk/yr42on/containers/drep.sif
+PROJ=/projects/students/bio-26-BT-7-6/main/dRep
+BINDS="/projects/students/bio-26-BT-7-6/home/student.aau.dk/ha15ip"
+
+# Step 1: pool bins and build the CheckM2 csv
+rm -f "$PROJ"/all_bins/*.fa
+singularity exec --bind "$BINDS" "$SIF" \
+    python "$PROJ"/drep_input.py
+
+# Step 2: dRep
+singularity exec --bind "$BINDS" "$SIF" \
+    dRep dereplicate "$PROJ"/results \
+    -g "$PROJ"/all_bins/*.fa \
+    --genomeInfo "$PROJ"/checkm2_for_drep.csv \
+    -comp 50 -con 10 \
+    -pa 0.9 -sa 0.95 \
+    -nc 0.4 \
+    -p "$SLURM_CPUS_PER_TASK"
