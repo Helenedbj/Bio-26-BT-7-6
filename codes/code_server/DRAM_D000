@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Methane-cycle marker genes per bin (from DRAM) joined with mmlong2 taxonomy
+# Usage: bash methane_markers.sh [annotations.tsv] [mmlong2_bins.tsv] [output.tsv]
+
+ANNO=${1:-/home/student.aau.dk/ha15ip/peatland_LP5_analysis/S000_DRAM/bins_1/annotate/annotations.tsv}
+BINS=${2:-/home/student.aau.dk/ha15ip/peatland_LP5/mmlong_v1.2.1/LP5_ABC1_S000_mmlongv121/results/LP5_ABC1_S000_mmlongv121_bins.tsv}
+OUT=${3:-/home/student.aau.dk/ha15ip/peatland_LP5_analysis/methane_markers_S000_bins_1.tsv}
+
+for f in "$ANNO" "$BINS"; do
+  [[ -f "$f" ]] || { echo "File not found: $f" >&2; exit 1; }
+done
+
+# Marker KOs: KO <tab> gene
+MARKERS=$(mktemp)
+trap 'rm -f "$MARKERS"' EXIT
+cat > "$MARKERS" <<'EOF'
+K00399	mcrA
+K00401	mcrB
+K00402	mcrG
+K10944	pmoA
+K10945	pmoB
+K10946	pmoC
+K16157	mmoX
+K16158	mmoY
+K16159	mmoZ
+K14028	mxaF
+K23995	xoxF
+EOF
+
+# Column numbers (override with e.g. BIN_TAX_COL=5 bash methane_markers.sh)
+ANNO_BIN=$(head -1 "$ANNO" | tr '\t' '\n' | grep -nx fasta | cut -d: -f1)
+BIN_COL=${BIN_COL:-$(head -1 "$BINS" | tr '\t' '\n' | grep -nx bin | cut -d: -f1)}
+BIN_TAX_COL=${BIN_TAX_COL:-$(head -1 "$BINS" | tr '\t' '\n' | grep -niE 'tax|classification' | head -1 | cut -d: -f1)}
+
+if [[ -z "$ANNO_BIN" || -z "$BIN_COL" || -z "$BIN_TAX_COL" ]]; then
+  echo "Could not find all needed columns. Columns in $BINS:" >&2
+  head -1 "$BINS" | tr '\t' '\n' | cat -n >&2
+  echo "Set them manually, e.g.: BIN_COL=1 BIN_TAX_COL=12 bash $0" >&2
+  exit 1
+fi
+
+awk -F'\t' -v OFS='\t' -v mk="$MARKERS" -v bf="$BINS" \
+    -v ab="$ANNO_BIN" -v bb="$BIN_COL" -v bt="$BIN_TAX_COL" '
+function clean(x) { sub(/\.(fa|fasta|fna)$/, "", x); return x }
+
+# 1) marker list
+FILENAME==mk { ko[++nk]=$1; gene[nk]=$2; idx[$2]=nk; next }
+
+# 2) mmlong2 bins table: bin -> taxonomy
+FILENAME==bf { if (FNR>1) tax[clean($bb)]=$bt; next }
+
+# 3) DRAM annotations: count marker hits per bin
+FNR==1 { next }
+{
+  bin = clean($ab)
+  for (k=1; k<=nk; k++)
+    if ($0 ~ "(^|[^0-9A-Za-z])" ko[k] "([^0-9]|$)") { n[bin,k]++; hit[bin]=1 }
+}
+
+END {
+  printf "bin\tmarkers"
+  for (k=1; k<=nk; k++) printf "\t%s", gene[k]
+  print "\ttaxonomy"
+  for (bin in hit) {
+    call = ""
+    if (n[bin,idx["mcrA"]]) call = call "mcr+"
+    if (n[bin,idx["pmoA"]]) call = call "pmo+"
+    if (n[bin,idx["mmoX"]]) call = call "mmo+"
+    call = (call == "") ? "other_only" : substr(call, 1, length(call)-1)
+    printf "%s\t%s", bin, call
+    for (k=1; k<=nk; k++) printf "\t%d", n[bin,k]
+    printf "\t%s\n", (bin in tax) ? tax[bin] : "NOT_FOUND_IN_BINS_TSV"
+  }
+}' "$MARKERS" "$BINS" "$ANNO" \
+| { IFS= read -r header; echo "$header"; sort -t$'\t' -k2,2 -k1,1; } > "$OUT"
+
+echo "Bins with methane-cycle markers: $(( $(wc -l < "$OUT") - 1 ))"
+echo "Saved to: $OUT"
+echo
+column -t -s $'\t' "$OUT"
