@@ -1,1 +1,536 @@
+install.packages("remotes")
+remotes::install_github("kasperskytte/ampvis2", Ncpus = 4)
 
+library(tidyverse)
+library(patchwork)
+library(ggplot2)
+library(ampvis2)
+library(permute)
+library(vegan)
+library(broom)
+
+d_og <- amp_load(otutable = "/projects/students/bio-26-BT-7-6/16S_analysis/output/otutable_mappedreads_modi.tsv",
+                 metadata = "/projects/students/bio-26-BT-7-6/main/16s_sager/metadata_16S.csv") 
+
+d_og$metadata$SampleType[d_og$metadata$SampleType == "S000"]  <- "D000"
+d_og$metadata$SampleType[d_og$metadata$SampleType == "H1400"] <- "D1400"
+d_og$metadata$SampleType[d_og$metadata$SampleType == "SPAG"] <- "Sphagnum"
+
+d_og
+
+head(d_og$metadata) %>% knitr::kable()
+
+d_og$metadata %>% 
+  select(-SampleID, -SampleDate, -SampleCountry) %>% 
+  map(unique)
+
+d_og$metadata %>% 
+  count(SampleSite, SampleType, SampleCollar)
+
+head(d_og$tax) %>% knitr::kable()
+
+colSums(d_og$abund) 
+
+amp_rarecurve(d_og, 
+              color_by = 'SampleType')
+
+
+p_rare <- amp_rarecurve(d_og, 
+                        color_by = 'SampleType')
+
+p_rare +
+    facet_wrap(~SampleSite, scales = "fixed") +
+    scale_color_peat(name = "SampleType") +
+    labs(x = "Number of observed ASVs") +
+    theme_all_you_can_peat()
+
+ggsave(filename = "rarecurves.png",
+       plot = last_plot(),
+       device = "png",
+       dpi = 300,
+       width = 15,
+       height = 6)
+
+
+
+amp_alpha_diversity(d_og) %>% 
+  ggplot() +  
+  geom_point(aes(x = SampleID, 
+                 y = Reads, 
+                 colour = SampleSite)) +
+  facet_wrap(~SampleSite, scales = 'free_x') +
+  theme_all_you_can_peat() +
+  theme(axis.text.x = element_text(angle = 90, size=6, vjust= 0.5))
+
+#d_negcontrols <- amp_subset_samples(d_og, SampleSite %in% c("EXTNEG", "PCRNEG"))
+#head(d_negcontrols$abund) %>% knitr::kable()
+
+
+head(d_og$abund) %>% knitr::kable()
+
+
+d_og$metadata$SampleDate <- as.Date(d_og$metadata$SampleDate, format = "%d/%m/%Y")
+
+
+d_filtered <- amp_subset_samples(d_og,
+                                 minreads = 10000, # remove samples with less than 10000 reads
+                                 normalise = FALSE)
+
+dn_filtered <- amp_subset_samples(d_og,
+                                  minreads = 10000, # remove samples with less than 10000 reads
+                                  normalise = TRUE) # Transforms to relative abundances
+set.seed(1)
+dr_filtered <- amp_rarefy(d_filtered, 
+                          rarefy = 130427) #number of lower reads chosen as the minimum reads in d_filtered
+
+dr_filtered
+
+dn_filtered_noSPAG <- amp_subset_samples(dn_filtered, SampleType != "Sphagnum")
+
+
+d_filtered$metadata %>% 
+  count(SampleSite, SampleType)
+
+
+
+alpha_df <- amp_alpha_diversity(dr_filtered)
+
+
+p_shan <- alpha_df %>% 
+  ggplot() +
+  geom_point(aes(x = SampleSite, 
+                   y = Shannon,
+                   colour = SampleSite),
+             size = 3) +
+  facet_grid(~SampleType, scales = 'free_x', space = 'free') +
+  theme_all_you_can_peat() +
+  theme(axis.text.x = element_text(angle = 0, size = 12, vjust= 0.5),
+        strip.text = element_text(size = 14)
+  ) +
+  xlab("") +
+  ggtitle("Shannon index")+
+  scale_site
+
+p_shan <- alpha_df %>%
+  ggplot() +
+  geom_point(aes(x = SampleSite,
+                 y = Shannon,
+                 colour = SampleSite),
+             size = 3) +
+  facet_grid(~SampleType, scales = "free_x", space = "free", axes = "all_y") +
+  theme_all_you_can_peat() +
+  theme(
+    axis.text.x = element_text(angle = 0, size = 12, vjust = 0.5),
+    strip.text = element_text(size = 14)
+  ) +
+  xlab("") +
+  ylab("Shannon Index") +
+  scale_site
+
+p_ASV <- alpha_df %>%
+  ggplot() +
+  geom_point(aes(x = SampleSite,
+                 y = uniqueOTUs,
+                 colour = SampleSite),
+             size = 3) +
+  facet_grid(~SampleType, scales = "free_x", space = "free", axes = "all_y") +
+  theme_all_you_can_peat() +
+  theme(
+    axis.text.x = element_text(angle = 0, size = 12, vjust = 0.5),
+    strip.text = element_text(size = 14)
+  ) +
+  xlab("") +
+  scale_site
+
+alpha_df %>%
+  group_by(SampleType, SampleSite) %>%
+  summarise(n_samples   = n(),
+            mean_ASVs   = mean(uniqueOTUs),
+            sd_ASVs     = sd(uniqueOTUs),
+            min_ASVs    = min(uniqueOTUs),
+            max_ASVs    = max(uniqueOTUs),
+            .groups = "drop")
+
+(p_ASV + p_sim + p_shan) + plot_layout(guides = "collect")
+
+ggsave(filename = "alphadiversity_shannon.png",
+       plot = last_plot(),
+       device = "png",
+       dpi = 300,
+       width = 15,
+       height = 6)
+
+
+
+alpha_df_long <- alpha_df %>% 
+  pivot_longer(cols = c(uniqueOTUs, Shannon, Simpson),
+               names_to = "index", values_to = "value")
+
+shapiro_labels <- alpha_df_long %>% 
+  group_by(index) %>% 
+  summarise(shapiro_p = shapiro.test(value)$p.value) %>% 
+  mutate(label = paste0("Shapiro p = ", signif(shapiro_p, 3)))
+
+p_qq <- alpha_df_long %>% 
+  ggplot(aes(sample = value)) +
+  stat_qq() +
+  stat_qq_line() +
+  geom_text(data = shapiro_labels, 
+            aes(x = -Inf, 
+                y = Inf, 
+                label = label),
+            hjust = -0.1, vjust = 1.5,
+            size = 3,
+            inherit.aes = FALSE) +
+  facet_wrap(~ index, scales = "free") + 
+  theme_all_you_can_peat()
+
+p_hist <- alpha_df_long %>% 
+  ggplot(aes(x = value)) +
+  geom_histogram(bins = 15) +
+  facet_wrap(~ index, scales = "free") +
+  theme_all_you_can_peat()
+
+p_qq / p_hist
+
+ggsave(filename = "qqplot.png",
+       plot = last_plot(),
+       device = "png",
+       dpi = 300,
+       width = 15,
+       height = 6)
+
+
+
+#Kruskal Wallis tests - vi kan forsøge at køre begge to, hvor enten SampleType eller SampleSite fastholdes
+#Krukal Wallis test: AB vs HW vs LW by SampleType
+sampletype_kw <- alpha_df_long %>%
+  group_by(SampleType, index) %>%
+  nest() %>%
+  mutate(test = map(data, ~ kruskal.test(value ~ SampleSite, data = .x) %>% tidy())) %>%
+  unnest(test) %>%
+  mutate(p.adj.BH = p.adjust(p.value, method = "BH")) %>%
+  select(SampleType, index, p.value, p.adj.BH) %>%
+  mutate(significance = ifelse(p.adj.BH <= 0.05, "significant", "not significant")) %>%
+  arrange(index, SampleType)
+
+sampletype_kw %>% 
+  mutate(p.value = signif(p.value, 3),
+         p.adj.BH = signif(p.adj.BH, 3)) %>% 
+  knitr::kable(digits = 3, caption = "Kruskal Wallis test: AB vs HW vs LW by SampleType and diversity index")
+
+
+#Krukal Wallis test: S000 vs D200 vs SPAG by SampleSite
+samplesite_kw <- alpha_df_long %>%
+  group_by(SampleSite, index) %>%
+  nest() %>%
+  mutate(test = map(data, ~ kruskal.test(value ~ SampleType, data = .x) %>% tidy())) %>%
+  unnest(test) %>%
+  mutate(p.adj.BH = p.adjust(p.value, method = "BH")) %>%
+  select(SampleSite, index, p.value, p.adj.BH) %>%
+  mutate(significance = ifelse(p.adj.BH <= 0.05, "significant", "not significant")) %>%
+  arrange(index, SampleSite)
+
+samplesite_kw %>% 
+  mutate(p.value = signif(p.value, 3),
+         p.adj.BH = signif(p.adj.BH, 3)) %>% 
+  knitr::kable(digits = 3, caption = "Kruskal Wallis test: D000 vs D200 vs SPAG by SampleSite and diversity index")
+
+
+
+p_ad_rare <- ggplot(amp_alpha_diversity(dr_filtered)) +  
+  geom_boxplot(aes(x = SampleType, 
+                   y = Shannon,
+                   colour = SampleSite)) +
+  facet_grid(~SampleSite, scales = 'free_x', space = 'free') +
+  theme_all_you_can_peat() +
+  theme(axis.text.x = element_text(angle = 90, size=6, vjust= 0.5)) +
+  ggtitle("Rarefied")
+
+p_ad_filt <- ggplot(amp_alpha_diversity(d_filtered)) +  
+  geom_boxplot(aes(x = SampleType, 
+                   y = Shannon,
+                   colour = SampleSite)) +
+  facet_grid(~SampleSite, scales = 'free_x', space = 'free') +
+  theme_all_you_can_peat() +
+  theme(axis.text.x = element_text(angle = 90, size=6, vjust= 0.5)) +
+  ggtitle("Non-rarefied")
+
+p_ad_rare / p_ad_filt
+
+ggsave(filename = "rarefied_vs_non-rarefied.png",
+       plot = last_plot(),
+       device = "png",
+       dpi = 300,
+       width = 15,
+       height = 6)
+
+
+set.seed(123)
+p_PCOA <- amp_ordinate(data = dn_filtered, 
+                       transform = "none",
+                       distmeasure = "bray",
+                       type = "PCOA",
+                       sample_color_by = "SampleSite",
+                       sample_shape_by = "SampleType") +
+  theme_all_you_can_peat() +
+  ggtitle("a")+
+  scale_site
+
+p_PCOA <- p_PCOA +
+  stat_ellipse(aes(color = SampleSite, fill = SampleSite, group = SampleSite),
+               geom = "polygon",
+               alpha = 0.15,
+               level = 0.95,
+               linewidth = 0.5)+
+  theme_all_you_can_peat()+
+  scale_site
+
+p_PCOA_noSPAG <- amp_ordinate(data = dn_filtered_noSPAG, 
+                              transform = "none",
+                              distmeasure = "bray",
+                              type = "PCOA",
+                              sample_color_by = "SampleSite",
+                              sample_shape_by = "SampleType") +
+  theme_all_you_can_peat() +
+  ggtitle("b") +
+  guides(shape = "none")+
+  scale_site
+
+p_PCOA_noSPAG <- p_PCOA_noSPAG +
+  stat_ellipse(aes(color = SampleSite, fill = SampleSite, group = SampleSite),
+               geom = "polygon",
+               alpha = 0.15,
+               level = 0.95,
+               linewidth = 0.5)+
+  theme_all_you_can_peat()+
+  scale_site
+
+# Combine as independent panels
+(p_PCOA + p_PCOA_noSPAG) + plot_layout(guides = "collect")
+
+ggsave(filename = "PCoA_spag_nospag.png",
+       plot = last_plot(),
+       device = "png",
+       dpi = 300,
+       width = 15,
+       height = 6)
+
+
+
+# Combine as independent panels
+(p_PCOA + p_PCOA_noSPAG) + plot_layout(guides = "collect")
+
+ggsave(filename = "PCoA_spag_nospag.png",
+       plot = last_plot(),
+       device = "png",
+       dpi = 300,
+       width = 15,
+       height = 6)
+
+
+
+otu_table <- dn_filtered$abund %>% t()
+metadata  <- dn_filtered$metadata
+
+set.seed(1)
+adonis2(otu_table ~ SampleSite, data = metadata, method = "bray")
+adonis2(otu_table ~ SampleType, data = metadata, method = "bray")
+adonis2(otu_table ~ SampleSite * SampleType, data = metadata, method = "bray")
+
+anosim(otu_table, metadata$SampleSite, distance = "bray")
+anosim(otu_table, metadata$SampleType, distance = "bray")
+
+nrow(otu_table)
+
+dn_filtered_SPAG <- amp_subset_samples(dn_filtered, !SampleType %in% c("D200", "D000"))
+p_genus <- amp_heatmap(data = dn_filtered_SPAG,
+                       normalise = FALSE,
+                       tax_aggregate = "Genus",
+                       tax_add = c("Phylum", "Family"),
+                       group_by = "SampleType",
+                       facet_by = "SampleSite",
+                       tax_show = 30,
+                       showRemainingTaxa = TRUE) + theme_all_you_can_peat() +
+  theme(strip.text = element_text(size = 14))
+
+
+p_genus_noSPAG <- amp_heatmap(data = dn_filtered_noSPAG,
+                              normalise = FALSE,
+                              tax_aggregate = "Genus",
+                              tax_add = c("Phylum", "Family"),
+                              group_by = "SampleType",
+                              facet_by = "SampleSite",
+                              tax_show = 30,
+                              showRemainingTaxa = TRUE) + theme_all_you_can_peat()+
+  theme(strip.text = element_text(size = 14))
+
+
+(p_genus_noSPAG + p_genus) + plot_layout(guides = "collect")
+
+
+ggsave(filename = "heatmap_genus_30_spag.png",
+       plot = last_plot(),
+       device = "png",
+       dpi = 300,
+       width = 15,
+       height = 15)
+
+ggsave(filename = "heatmap_genus_30_nospag.png",
+       plot = last_plot(),
+       device = "png",
+       dpi = 300,
+       width = 15,
+       height = 15)
+
+
+amp_heatmap(data = dn_filtered,
+            normalise = FALSE,
+            tax_aggregate = "Genus",
+            group_by = "SampleType",
+            facet_by = "SampleSite",
+            tax_show = 25,
+            plot_functions = FALSE,
+            showRemainingTaxa = TRUE)
+
+
+amp_boxplot(dn_filtered,
+            normalise = FALSE,
+            group_by = "SampleType",
+            tax_aggregate = "Genus",
+            tax_show = 15,
+            sort_by = "sum",
+            plot_log = FALSE)
+
+ggsave(filename = "genus_boxplot.png",
+       plot = last_plot(),
+       device = "png",
+       dpi = 300,
+       width = 15,
+       height = 6)
+
+
+long_df <- amp_export_long(dn_filtered_noSPAG,
+                           metadata_vars = colnames(dn_filtered_noSPAG$metadata[, c("SampleID", "SampleSite", "SampleType", "SampleDate", "Month")]),
+                           tax_levels = colnames(dn_filtered_noSPAG$tax))
+
+#genus:
+long_genus_df <- long_df %>% 
+  group_by(SampleID, SampleSite, SampleType, SampleDate, Month, Kingdom, Phylum, Class, Order, Family, Genus) %>% 
+  summarise(rel_ab = sum(count),
+            .groups = "drop")
+
+# sanity check the total relative abundance sums 100% per sample (activate when needed)
+long_genus_df %>% 
+  group_by(SampleID) %>% 
+  summarise(rel_ab = sum(rel_ab))
+
+top_genus <- long_genus_df %>% 
+  group_by(Genus) %>% 
+  summarise(median_ab = median(rel_ab, na.rm = TRUE),
+            .groups = "drop") %>% 
+  slice_max(median_ab, n =30) %>% 
+  pull(Genus)
+
+long_df_plot <- long_genus_df %>% 
+  mutate(genus_plot = ifelse(Genus %in% top_genus, Genus, "others")) %>% 
+  group_by(SampleID, SampleSite, SampleType, SampleDate, Month, genus_plot) %>% 
+  summarise(rel_ab = sum(rel_ab),
+            .groups = "drop")
+
+# sanity check (activate when needed)
+long_df_plot %>% 
+  group_by(SampleID) %>% 
+  summarise(rel_ab = sum(rel_ab))
+
+genus_levels <- unique(long_df_plot$genus_plot)
+genus_levels <- setdiff(genus_levels, "others")
+genus_colours <- setNames(
+  colorRampPalette(RColorBrewer::brewer.pal(12, "Paired"))(length(genus_levels)),
+  genus_levels
+)
+genus_colours["others"] <- "sienna4"
+
+long_df_plot %>% 
+  group_by(SampleSite, SampleType, genus_plot) %>% 
+  summarise(rel_ab = mean(rel_ab),
+            .groups = "drop") %>% 
+  ggplot() +
+  geom_col(aes(x = SampleType,
+               y = rel_ab,
+               fill = genus_plot)) +
+  facet_wrap(~SampleSite, scales = "free") +
+  theme_all_you_can_peat() +
+  scale_fill_manual(values = genus_colours) +
+  labs(x = "", y = "Relative abundance (%)", fill = "Genus") + 
+  theme(axis.title = element_text(face = "bold"),
+        axis.text.x = element_text(face = "bold"),
+        legend.title = element_text(face = "bold"))
+
+ggsave(filename = "relativeabundance_genus_SPAG.png",
+       plot = last_plot(),
+       device = "png",
+       dpi = 300,
+       width = 15,
+       height = 10)
+
+
+#family:
+long_family_df <- long_df %>% 
+  group_by(SampleID, SampleSite, SampleType, SampleDate, Month, Kingdom, Phylum, Class, Order, Family) %>% 
+  summarise(rel_ab = sum(count),
+            .groups = "drop")
+
+# sanity check the total relative abundance sums 100% per sample (activate when needed)
+long_family_df %>% 
+  group_by(SampleID) %>% 
+  summarise(rel_ab = sum(rel_ab))
+
+top_family <- long_family_df %>% 
+  group_by(Family) %>% 
+  summarise(median_ab = median(rel_ab, na.rm = TRUE),
+            .groups = "drop") %>% 
+  slice_max(median_ab, n =30) %>% 
+  pull(Family)
+
+long_df_plot_family <- long_family_df %>% 
+  mutate(family_plot = ifelse(Family %in% top_family, Family, "others")) %>% 
+  group_by(SampleID, SampleSite, SampleType, SampleDate, Month, family_plot) %>% 
+  summarise(rel_ab = sum(rel_ab),
+            .groups = "drop")
+
+# sanity check (activate when needed)
+long_df_plot_family %>% 
+  group_by(SampleID) %>% 
+  summarise(rel_ab = sum(rel_ab))
+
+family_levels <- unique(long_df_plot_family$family_plot)  # was long_df_plot$family_plot
+family_levels <- setdiff(family_levels, "others")
+family_colours <- setNames(
+  colorRampPalette(RColorBrewer::brewer.pal(12, "Paired"))(length(family_levels)),
+  family_levels
+)
+family_colours["others"] <- "sienna4"
+
+long_df_plot_family %>% 
+  group_by(SampleSite, SampleType, family_plot) %>% 
+  summarise(rel_ab = mean(rel_ab),
+            .groups = "drop") %>% 
+  ggplot() +
+  geom_col(aes(x = SampleType,
+               y = rel_ab,
+               fill = family_plot)) +
+  facet_wrap(~SampleSite, scales = "free") +
+  theme_all_you_can_peat() +
+  scale_fill_manual(values = family_colours) +
+  labs(x = "", y = "Relative abundance (%)", fill = "Family") + 
+  theme(axis.title = element_text(face = "bold"),
+        axis.text.x = element_text(face = "bold"),
+        legend.title = element_text(face = "bold"))
+
+ggsave(filename = "relativeabundance_family_noSPAG.png",
+       plot = last_plot(),
+       device = "png",
+       dpi = 300,
+       width = 15,
+       height =10)
