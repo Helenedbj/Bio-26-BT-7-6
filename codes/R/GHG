@@ -1,1 +1,200 @@
+library(tidyverse)
+
+setwd("/projects/students/bio-26-BT-7-6/GHG analysis")
+
+data <- read_csv("GHG_data-Marie_Uni_PC.csv", skip = 1)
+names(data)
+
+# Store units as a lookup table: one row per variable
+units <- data |>
+  slice(1) |>
+  pivot_longer(everything(), names_to = "variable", values_to = "unit")
+
+# Remove the units row and re-detect column types (numbers, dates, etc.)
+data <- data |>
+  slice(-1) |>
+  type_convert() |>
+  select(-`DATE_TIME range`, -`DATE_TIME mean`) |>
+  mutate(
+    `DATE_TIME initial_value` = as_date(parse_date_time(
+      as.character(`DATE_TIME initial_value`),
+      orders = c("dmy HMS", "dmy HM", "dmy", "ymd HMS", "ymd")
+    )),
+    week = isoweek(`DATE_TIME initial_value`),
+    .after = `DATE_TIME initial_value`
+  )
+
+# Pivot to long format and attach units
+data_long <- data |>
+  pivot_longer(
+    cols = where(is.numeric) & !week,
+    names_to = "variable",
+    values_to = "value"
+  ) |>
+  left_join(units, by = "variable")
+
+
+
+
+data_long <- data_long |>
+  mutate(
+    site = str_extract(LABEL, "[^_]+$"),
+    site_group = str_sub(site, 1, 2)
+  )
+
+group_site <- data_long |>
+  mutate(site_group = str_sub(site, 1, 3))   # HWC1, HWC2 -> HWC
+
+data_long |>
+  filter(variable == "CH4_DRY mean") |>
+  ggplot(aes(x = site_group, y = value, colour = site)) +
+  geom_jitter(width = 0.1, height = 0) +
+  labs(x = "site", y = "CH4 (dry mean)") +
+  theme_all_you_can_peat() +
+  facet_wrap(~week)
+
+
+
+
+
+#Henter data
+df <- read.table("TG20-01684-2026-10-01T000000.data", header = TRUE, sep = ",")
+
+#Nu er kolonner splittet så hver kategori passer til kolonnen under
+col_names <- strsplit(readLines("TG20-01684-2026-10-01T000000.data", n = 6)[6], "\t")[[1]]
+
+#Definér units:
+units <- strsplit(readLines("TG20-01684-2026-10-01T000000.data", n = 7)[7], "\t")[[1]]
+
+df <- read.table("TG20-01684-2026-10-01T000000.data", skip = 7, sep = "\t", header = FALSE)
+names(df) <- col_names
+
+
+#Open csv files (detailed for each measurement)
+a <- read.csv("2026_10_05_T1_collar1.csv")
+
+
+#Henter filerne med data ned
+files <- c("2026_0510_LP20_HWC1.csv", "2026_0510_LB20_HWC2.csv", "2026_0510_LP20_LWC1.csv",
+           "2026_0510_LP20_LWC2.csv", "2026_1410_LP05_ABC1_igen.csv", "2026_1410_LP05_ABC2.csv",
+           "2026_1410_LP20_HWC1.csv", "2026_1410_LP20_HWC2_ny.csv", "2026_1410_LP20_LWC1.csv",
+           "2026_1410_LP20_LWC2.csv", "2026_1910_LP05_ABC1.csv", "2026_1910_LP05_ABC2.csv",
+           "2026_1910_LP20_HWC1.csv", "2026_1910_LP20_HWC2.csv", "2026_1910_LP20_LWC1.csv",
+           "2026_1910_LP20_LWC2.csv")
+
+
+my_names <- c("DOY", "DATE_TIME", "PA", "T_PA", "ALTITUDE", "SATELLITES", 
+              "CH4_DRY", "CO2_DRY", "DIAGNOSTIC", "H2O", "TA", "TS_1", 
+              "EC_2", "SWC_2", "TS_2", "ETIME")
+
+read_site <- function(f, sep = ",", dec = ".", n_skip = 3) {
+  read_delim(
+    f,
+    delim = sep,
+    skip = n_skip,
+    col_names = my_names,
+    col_types = "dcdddddddddddddd",
+    locale = locale(decimal_mark = dec),
+    show_col_types = FALSE
+  ) |>
+    mutate(DATE_TIME = as_date(parse_date_time(DATE_TIME,
+                                               orders = c("dmy HMS", "dmy HM", "dmy", "ymd HMS", "ymd"))))
+}
+
+glimpse(read_site(files[1]))
+
+data_long <- files |>
+  set_names() |>
+  map(read_site) |>                         
+  list_rbind(names_to = "file") |>
+  mutate(
+    site = str_extract(file, "[A-Z]{3}[0-9]"),
+    .after = file
+  ) |>
+  pivot_longer(
+    cols = where(is.numeric),
+    names_to = "variable",
+    values_to = "value"
+  )
+
+glimpse(data_long)
+
+group_site <- data_long |>
+  mutate(site_group = str_sub(site, 1, 3))   # HWC1, HWC2 -> HWC
+
+group_site |>
+  filter(variable == "CH4_DRY") |>
+  ggplot(aes(x = site_group, y = value)) +
+  geom_boxplot()+
+  labs(x = "site", y = "CH4 (dry)") +
+  theme_classic() +
+  facet_wrap(~DATE_TIME)
+       
+
+ch4 <- data_long |>
+  filter(variable == "CH4_DRY")
+
+ch4_aov <- aov(value ~ site, data = ch4)
+summary(ch4_aov)
+
+ch4_tukey <- TukeyHSD(ch4_aov)
+
+
+ch4 <- data_long |>
+  filter(variable == "CH4_DRY") |>
+  mutate(site_group = str_sub(site, 1, 3))   # HWC1, HWC2 -> HWC
+
+ch4_summary <- ch4 |>
+  group_by(site_group, site, DATE_TIME) |>
+  summarise(CH4_mean = mean(value, na.rm = TRUE), .groups = "drop")
+
+group_aov <- aov(CH4_mean ~ site_group, data = ch4_summary)
+summary(group_aov)
+TukeyHSD(group_aov)
+
+ch4 |>
+  ggplot(aes(x = site_group, y = value)) +
+  geom_boxplot(outlier.shape = NA) +
+  geom_jitter(aes(colour = site), width = 0.15, alpha = 0.3, size = 0.8) +
+  labs(x = "Site group", y = "CH4 (dry)", colour = "Site") +
+  theme_classic(
+    base_size = 11,
+    base_family = "",
+    header_family = NULL,
+    base_line_size = 11/22,
+    base_rect_size = 11/22,
+    ink = "black",
+    paper = "white",
+    accent = "#3366FF"
+  )
+
+
+ch4 <- data_long |>
+  filter(variable == "CH4_DRY") |>
+  mutate(site_group = str_sub(site, 1, 3),
+         date = factor(DATE_TIME))
+
+ch4 |>
+  ggplot(aes(x = date, y = value)) +
+  geom_boxplot(outlier.shape = NA) +
+  geom_jitter(aes(colour = site_group), width = 0.15, alpha = 0.3, size = 0.8) +
+  labs(x = "Date", y = "CH4 (dry)", colour = "Site group") +
+  theme_classic(
+    base_size = 11,
+    base_family = "",
+    header_family = NULL,
+    base_line_size = 11/22,
+    base_rect_size = 11/22,
+    ink = "black",
+    paper = "white",
+    accent = "#3366FF"
+  )
+
+ch4_summary <- ch4 |>
+  group_by(date, site_group, site) |>
+  summarise(CH4_mean = mean(value, na.rm = TRUE), .groups = "drop")
+
+date_aov <- aov(CH4_mean ~ date, data = ch4_summary)
+summary(date_aov)
+TukeyHSD(date_aov)
 
