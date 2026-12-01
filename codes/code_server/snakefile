@@ -1,1 +1,15 @@
+from snakemake.utils import min_version
 
+min_version("6.10.0")
+
+configfile: "config/config.yml"
+
+# declare https://github.com/cmc-aau/nanopore_16Samp as a module
+module nanopore_16Samp:
+    snakefile: 
+        github("cmc-aau/nanopore_16Samp", path="workflow/Snakefile", tag="v2.0.7")
+    config:
+        config
+
+# use all rules from https://github.com/cmc-aau/nanopore_16Samp
+use rule * from nanopore_16Samp
