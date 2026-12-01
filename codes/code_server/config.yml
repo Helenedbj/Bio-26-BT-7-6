@@ -1,0 +1,10 @@
+input_dir: "/projects/students/bio-26-BT-7-6/16S_analysis/input_real"
+output_dir: "/projects/students/bio-26-BT-7-6/16S_analysis/output"
+tmp_dir: "/projects/students/bio-26-BT-7-6/16S_analysis/tmp"
+log_dir: "/projects/students/bio-26-BT-7-6/16S_analysis/log"
+db_fasta: "/home/bio.aau.dk/chj/For_Thomas_P/mfd_database/2023-09-26_MFD_ssu_database_trunc.fa"
+db_tax: "/home/bio.aau.dk/chj/For_Thomas_P/mfd_database/2023-09-26_MFD_ssu_database_trunc_ID_tax.txt"
+minalignlen: 250
+minIDfrac: 0.90
+filtlong_args: "--min_length 250 --min_mean_q 90"
+max_threads: 16
