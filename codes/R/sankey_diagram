@@ -1,0 +1,267 @@
+# Sankey/alluvial diagram of dRep results
+#install.packages("remotes")
+#remotes::install_github("davidsjoberg/ggsankey")
+library(tidyverse)
+library(ggsankey)
+
+# Folder containing the files (change if you run it locally)
+d <- "/projects/students/bio-26-BT-7-6/main/dRep"
+
+qual <- read_csv(file.path(d, "checkm2_for_drep.csv"))          # genome, completeness, contamination
+cdb  <- read_csv(file.path(d, "results/data_tables/Cdb.csv"))   # cluster membership
+wdb  <- read_csv(file.path(d, "results/data_tables/Wdb.csv"))   # representatives
+
+
+# GTDB-Tk output from BEFORE dereplication, one folder per sample.
+# Set these to the folders that contain gtdbtk.bac120.summary.tsv / gtdbtk.ar53.summary.tsv
+gtdb_dirs <- c(
+  H1400 = "/projects/students/bio-26-BT-7-6/main/long_read_results/H1400/classify",
+  S000  = "/projects/students/bio-26-BT-7-6/main/long_read_results/S000/classify"
+)
+
+gtdb_files <- tibble(sample = names(gtdb_dirs), dir = gtdb_dirs) %>%
+  crossing(file = c("gtdbtk.bac120.summary.tsv", "gtdbtk.ar53.summary.tsv")) %>%
+  mutate(path = file.path(dir, file)) %>%
+  filter(file.exists(path))
+print(gtdb_files$path)   # check that the expected files were found
+
+gtdb_raw <- gtdb_files %>%
+  mutate(data = map(path, ~ read_tsv(.x, col_types = cols(.default = "c")))) %>%
+  select(sample, data) %>%
+  unnest(data) %>%
+  transmute(sample, original = str_remove(user_genome, "\\.fa$"), classification)
+
+# Match to the renamed dRep genomes: "H1400_bins_1_<original>.fa" -> sample + <original>
+gtdb <- qual %>%
+  transmute(genome,
+            sample   = str_extract(genome, "^[^_]+"),
+            original = genome %>% str_remove("^[^_]+_bins_[12]_") %>% str_remove("\\.fa$")) %>%
+  inner_join(gtdb_raw, by = c("sample", "original")) %>%
+  select(genome, classification)
+
+# Novelty = first taxonomic rank without a name
+rank_names <- c("domain", "phylum", "class", "order", "family", "genus", "species")
+novelty_of <- function(cl) {
+  if (is.na(cl) || str_starts(cl, "Unclassified")) return("Unclassified")
+  parts <- str_split(cl, ";")[[1]]
+  empty <- which(str_detect(parts, "^[a-z]__$"))
+  if (length(empty) == 0) return("Known species")
+  paste("Unassigned", rank_names[min(empty)])
+}
+gtdb$novelty <- map_chr(gtdb$classification, novelty_of)
+
+# Which samples each 95% ANI cluster occurs in
+occurrence <- cdb %>%
+  mutate(sample = str_extract(genome, "^[^_]+")) %>%
+  group_by(secondary_cluster) %>%
+  summarise(occurrence = case_when(
+    n_distinct(sample) == 2  ~ "Shared",
+    first(sample) == "H1400" ~ "Only H1400",
+    TRUE                     ~ "Only S000"
+  ))
+
+# One row per bin; NA = the flow stops before that stage
+df <- qual %>%
+  mutate(
+    sample  = str_extract(genome, "^[^_]+"),      # bins_1 and bins_2 pooled per sample
+    quality = case_when(
+      completeness > 90  & contamination < 5  ~ "HQ",
+      completeness >= 50 & contamination < 10 ~ "MQ",
+      TRUE                                    ~ "LQ"
+    ),
+    is_rep = genome %in% wdb$genome
+  ) %>%
+  left_join(select(cdb, genome, secondary_cluster), by = "genome") %>%
+  left_join(occurrence, by = "secondary_cluster") %>%
+  left_join(select(gtdb, genome, novelty), by = "genome") %>%
+  mutate(
+    after = case_when(
+      is_rep                 ~ quality,
+      genome %in% cdb$genome ~ "Redundant",
+      TRUE                   ~ NA_character_
+    ),
+    occurrence = if_else(is_rep, occurrence, NA_character_),
+    novelty    = case_when(
+      !is_rep        ~ NA_character_,
+      is.na(novelty) ~ "No GTDB-Tk result",
+      TRUE           ~ novelty
+    )
+  )
+
+# Long format for ggsankey (column names become the x-axis labels)
+long <- df %>%
+  select(`MAGs per sample` = sample,
+         `MAG quality` = quality,
+         `Dereplicated MAGs` = after,
+         `Occurrence` = occurrence,
+         `Novelty (GTDB)` = novelty)%>%
+  make_long(everything()) %>%
+  filter(!is.na(node))
+
+long$next_x[is.na(long$next_node)] <- NA
+
+# Display names for the samples (file names keep S000/H1400)
+sample_names <- c("S000" = "D000", "H1400" = "D1400",
+                  "Only S000" = "Only D000", "Only H1400" = "Only D1400")
+long <- long %>%
+  mutate(across(c(node, next_node), ~ recode(as.character(.x), !!!sample_names)))
+
+# Node labels with counts, e.g. "HQ (42)"
+node_counts <- long %>% count(x, node, name = "n")
+
+novelty_levels <- c("Known species", "Unassigned species", "Unassigned genus",
+                    "Unassigned family", "Unassigned order", "Unassigned class",
+                    "Unassigned phylum", "Unclassified", "No GTDB-Tk result")
+
+node_levels <- c("D000", "D1400",
+                 "HQ", "MQ", "LQ", "Redundant",
+                 "Only D000", "Shared", "Only D1400",
+                 novelty_levels)
+
+long <- long %>%
+  left_join(node_counts, by = c("x", "node")) %>%
+  mutate(label     = paste0(node, " (", n, ")"),
+         node      = factor(node, levels = rev(node_levels)),
+         next_node = factor(next_node, levels = rev(node_levels)))
+
+
+# Node colours from the peat palette; novelty goes from light (known) to dark (most novel)
+novelty_colours <- setNames(
+  colorRampPalette(c("#EAE5DF", "#D5B981", "#8A7FAD", "#3F3A5E"))(8),
+  novelty_levels[1:8]
+)
+
+node_colours <- c(
+  "D000"  = "#5081b7",          # slate blue
+  "D1400" = "#C47B8A",          # dusty rose
+  "HQ" = "#82b289",             # sage green
+  "MQ" = "#bcd4bf",             # soft teal
+  "LQ" = "#B5A08A",             # warm stone
+  "Redundant" = "#CFCFCF",
+  "Only D000"  = "#5081b7",
+  "Shared"     = "#a498c4",     # muted lavender
+  "Only D1400" = "#C47B8A",
+  novelty_colours,
+  "No GTDB-Tk result" = "#FFFFFF"
+)
+
+p <- ggplot(long, aes(x = x, next_x = next_x,
+                      node = node, next_node = next_node,
+                      fill = node, label = label)) +
+  geom_sankey(flow.alpha = 0.6, node.color = "grey30", width = 0.12) +
+  geom_sankey_label(size = 4.5, colour = "black", fill = "white",
+                    family = "Times New Roman") +
+  scale_fill_manual(values = node_colours) +
+  labs(x = NULL, y = NULL) +
+  theme_all_you_can_peat() +
+  theme(
+    legend.position  = "none",
+    axis.text.y      = element_blank(),   # no y-axis in a Sankey
+    axis.line        = element_blank(),
+    axis.ticks       = element_blank(),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank()
+  )
+
+print(p)
+
+# Numbers behind the plot
+print(node_counts, n = Inf)
+
+ggsave("drep_ggsankey.png", p, width = 14, height = 8, dpi = 300)
+
+
+
+
+
+
+# List of dereplicated MAGs with an unassigned class, order or family
+# All bins in each 95% ANI cluster (shows every bin the species was found in)
+members <- cdb %>%
+  group_by(secondary_cluster) %>%
+  summarise(n_bins_in_cluster = n(),
+            cluster_members   = paste(genome, collapse = "; "))
+
+novel_tbl <- df %>%
+  filter(is_rep, novelty %in% c("Unassigned class", "Unassigned order", "Unassigned family")) %>%
+  left_join(select(gtdb, genome, classification), by = "genome") %>%
+  left_join(members, by = "secondary_cluster") %>%
+  mutate(
+    sample       = recode(sample, "S000" = "D000", "H1400" = "D1400"),
+    occurrence   = recode(occurrence, "Only S000" = "Only D000", "Only H1400" = "Only D1400"),
+    bin_set      = str_extract(genome, "bins_[12]"),
+    original_bin = genome %>% str_remove("^[^_]+_bins_[12]_") %>% str_remove("\\.fa$"),
+    lowest_assigned = map_chr(classification, function(cl) {
+      parts <- str_split(cl, ";")[[1]]
+      tail(parts[!str_detect(parts, "^[a-z]__$")], 1)
+    }),
+    novelty = factor(novelty, levels = c("Unassigned class", "Unassigned order", "Unassigned family"))
+  ) %>%
+  select(novelty, lowest_assigned, sample, bin_set, original_bin, quality,
+         completeness, contamination, occurrence, n_bins_in_cluster,
+         classification, cluster_members, drep_genome = genome) %>%
+  arrange(novelty, lowest_assigned)
+
+print(novel_tbl %>% select(novelty, lowest_assigned, sample, bin_set, original_bin,
+                           quality, completeness, contamination, occurrence),
+      n = Inf, width = Inf)
+
+# Quick overview: how many per novelty level and sample
+print(novel_tbl %>% count(novelty, sample))
+
+write_csv(novel_tbl, "novel_class_order_family_MAGs.csv")
+
+
+
+# List of bins removed as redundant by dRep, with the representative that replaced them
+ndb <- read_csv(file.path(d, "results/data_tables/Ndb.csv"))   # fastANI comparisons
+names(ndb)[names(ndb) == "querry"] <- "query"                  # dRep spells it "querry"
+ndb <- ndb %>% select(reference, query, ani, any_of("alignment_coverage"))
+
+display_sample <- function(x) recode(x, "S000" = "D000", "H1400" = "D1400")
+original_name  <- function(g) g %>% str_remove("^[^_]+_bins_[12]_") %>% str_remove("\\.fa$")
+
+# Representative of each cluster
+reps <- wdb %>%
+  select(secondary_cluster = cluster, representative = genome) %>%
+  left_join(select(df, genome, quality, completeness, contamination),
+            by = c("representative" = "genome")) %>%
+  rename(rep_quality = quality, rep_completeness = completeness,
+         rep_contamination = contamination)
+
+redundant_tbl <- df %>%
+  filter(genome %in% cdb$genome, !is_rep) %>%                  # clustered but not chosen
+  select(genome, sample, quality, completeness, contamination, secondary_cluster) %>%
+  left_join(reps, by = "secondary_cluster") %>%
+  left_join(ndb, by = c("genome" = "query", "representative" = "reference")) %>%
+  mutate(
+    sample          = display_sample(sample),
+    bin_set         = str_extract(genome, "bins_[12]"),
+    original_bin    = original_name(genome),
+    rep_sample      = display_sample(str_extract(representative, "^[^_]+")),
+    rep_bin_set     = str_extract(representative, "bins_[12]"),
+    rep_original    = original_name(representative),
+    same_sample     = sample == rep_sample,
+    ani_to_rep      = round(ani * 100, 2)
+  ) %>%
+  select(secondary_cluster, sample, bin_set, original_bin, quality, completeness, contamination,
+         rep_sample, rep_bin_set, rep_original, rep_quality, rep_completeness, rep_contamination,
+         ani_to_rep, any_of("alignment_coverage"), same_sample,
+         redundant_genome = genome, representative) %>%
+  arrange(secondary_cluster)
+
+print(redundant_tbl %>% select(secondary_cluster, sample, bin_set, original_bin, quality,
+                               rep_sample, rep_original, rep_quality, ani_to_rep),
+      n = Inf, width = Inf)
+
+# Overview: redundant bins per sample, and whether they were replaced
+# by a bin from the same sample or from the other sample
+print(redundant_tbl %>% count(sample, replaced_by = if_else(same_sample, "same sample", "other sample")))
+
+write_csv(redundant_tbl, "redundant_bins.csv")
+
+
+redundant_tbl %>%
+  filter(!same_sample) %>%
+  summarise(other_sample_bins   = n(),
+            shared_clusters_hit = n_distinct(secondary_cluster))
