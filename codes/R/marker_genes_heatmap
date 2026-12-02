@@ -30,7 +30,7 @@ suppressPackageStartupMessages({
 # >>>>>>>>>>>>>>>>>>>>>>>>>>>>  SETTINGS TO EDIT  <<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 # =============================================================================
 
-# --- YOUR MARKER GENES -------------------------------------------------------
+# --- MARKER GENES -------------------------------------------------------
 # One line per marker gene: "KO ID" = "label shown in the plot".
 # Examples below - replace with your own.
 markers <- c(
@@ -92,38 +92,6 @@ BASE_SIZE   <- 10        # base font size for theme_all_you_can_peat (text is 1.
 # Heatmap colours, low -> high (blue -> yellow -> orange)
 HEAT_COLOURS <- c("#313695", "#4575B4", "#74ADD1", "#ABD9E9", "#FEE090", "#FDAE61", "#F46D43")
 THREADS     <- 8
-
-# --- Your theme -------------------------------------------------------------------
-theme_all_you_can_peat <- function(base_size = 12) {
-  peat_colors <<- c(
-    "#4A6FA5", # slate blue
-    "#C47B8A", # dusty rose
-    "#7A9E7E", # sage green
-    "#B5A08A", # warm stone
-    "#5B9BAD", # soft teal
-    "#8A7FAD"  # muted lavender
-  )
-  theme_minimal(base_size = base_size) %+replace%
-    theme(
-      text             = element_text(family = "Times New Roman", color = "#2C2C2C"),
-      plot.title       = element_text(size = base_size * 1.5, face = "bold", color = "black", hjust = 0),
-      axis.title       = element_text(size = base_size * 1.5, color = "black"),
-      axis.line        = element_line(color = "black", linewidth = 0.5),
-      axis.text        = element_text(size = base_size * 1.5, color = "black"),
-      axis.ticks       = element_line(color = "#CCCCCC"),
-      panel.grid.major = element_line(color = "#E8E8E8", linewidth = 0.4),
-      legend.title     = element_text(size = base_size * 1.8),
-      legend.text      = element_text(size = base_size * 1.5),
-      strip.text       = element_text(face = "bold", color = "#444444")
-    )
-}
-scale_color_peat <- function(...) scale_color_manual(values = peat_colors, ...)
-scale_fill_peat  <- function(...) scale_fill_manual(values = peat_colors, ...)
-site_colours <- c(AB = "sienna4", HW = "steelblue2", LW = "forestgreen")
-scale_site <- list(
-  scale_fill_manual(values = site_colours, name = "SampleSite"),
-  scale_colour_manual(values = site_colours, name = "SampleSite")
-)
 
 # =============================================================================
 dir.create(OUT_DIR, showWarnings = FALSE, recursive = TRUE)
