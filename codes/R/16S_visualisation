@@ -31,9 +31,6 @@ head(d_og$tax) %>% knitr::kable()
 
 colSums(d_og$abund) 
 
-amp_rarecurve(d_og, 
-              color_by = 'SampleType')
-
 
 p_rare <- amp_rarecurve(d_og, 
                         color_by = 'SampleType')
