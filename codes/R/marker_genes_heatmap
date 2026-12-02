@@ -1,0 +1,385 @@
+#!/usr/bin/env Rscript
+# =============================================================================
+# Marker gene RPKM heatmap from mmlong2 BAMs + original DRAM outputs
+# (no dereplication, no new mapping)
+#
+# Per sample:
+#   - the sample's own mmlong2 mapping (tmp/binning/mapping/1-NP.bam)
+#   - the sample's own DRAM outputs (bins_1 and bins_2)
+#   - featureCounts -> RPKM per gene
+# Then: marker genes (KO IDs) + GTDB taxonomy -> heatmap
+#
+# NOTE: each MAG only has a value in the sample it was binned from.
+# In the plot, "n.r." (not recovered) means no MAG of that taxon carrying the
+# gene was binned in that sample - NOT that the gene is absent there.
+#
+# Before running, make a file with the total mapped reads per sample:
+#   samtools view -c -F 2308 1-NP.bam > total_mapped.txt
+# (see TOTAL_MAPPED below)
+# =============================================================================
+
+suppressPackageStartupMessages({
+  library(data.table)
+  library(dplyr)
+  library(tidyr)
+  library(stringr)
+  library(ggplot2)
+})
+
+# =============================================================================
+# >>>>>>>>>>>>>>>>>>>>>>>>>>>>  SETTINGS TO EDIT  <<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+# =============================================================================
+
+# --- YOUR MARKER GENES -------------------------------------------------------
+# One line per marker gene: "KO ID" = "label shown in the plot".
+# Examples below - replace with your own.
+markers <- c(
+  "K00399" = "mcrA",
+  "K00401" = "mcrB",
+  "K00402" = "mcrG",
+  "K10944" = "pmoA",
+  "K10945" = "pmoB",
+  "K10946" = "pmoC",
+  "K16157" = "mmoX",
+  "K16158" = "mmoY",
+  "K16159" = "mmoZ",
+  "K14028" = "mxaF",
+  "K23995" = "xoxF"
+)
+
+# --- Samples --------------------------------------------------------------------
+MM   <- "/home/student.aau.dk/ha15ip/peatland_LP5/mmlong_v1.2.1"
+DRAM <- "/home/student.aau.dk/ha15ip/peatland_LP5_analysis"
+RES  <- "/projects/students/bio-26-BT-7-6/main/long_read_results"
+
+samples <- list(
+  S000 = list(
+    bam  = file.path(MM, "LP5_ABC1_S000_mmlongv121/tmp/binning/mapping/1-NP.bam"),
+    total_mapped = file.path(MM, "LP5_ABC1_S000_mmlongv121/tmp/binning/mapping/total_mapped.txt"),
+    dram = file.path(DRAM, c("S000_DRAM/bins_1/annotate", "S000_DRAM/bins_2/annotate")),
+    bins_tsv = file.path(RES, "S000/LP5_ABC1_S000_mmlongv121_bins.tsv")
+  ),
+  H1400 = list(
+    bam  = file.path(MM, "LP5_ABC1_H1400_mmlongv121/tmp/binning/mapping/1-NP.bam"),
+    total_mapped = file.path(MM, "LP5_ABC1_H1400_mmlongv121/tmp/binning/mapping/total_mapped.txt"),
+    dram = file.path(DRAM, c("H1400_DRAM/bins_1/annotate", "H1400_DRAM/bins_2/annotate")),
+    bins_tsv = file.path(RES, "H1400/LP5_ABC1_H1400_mmlongv121_bins.tsv")
+  )
+)
+
+OUT_DIR <- "/projects/students/bio-26-BT-7-6/main/heatmap_mmlong2"
+
+# DRAM writes contigs as "<bin name>_<original contig>". This removes the bin name
+# so the contig names match the mmlong2 BAM (e.g. "...mmlongv121.bin.2.1378_").
+BIN_PREFIX_REGEX <- "^.+?\\.bin\\.[^_]+_"
+
+
+BIN_COL <- "bin"             # bin name column in the mmlong2 bins.tsv
+TAX_COL <- "gtdb_tax"        # GTDB string column (script lists columns if wrong)
+
+# --- Plot options ---------------------------------------------------------------
+TAX_LEVEL   <- "genus"   # domain, phylum, class, order, family, genus or species
+AGGREGATE   <- "taxon"   # "taxon" (sum MAGs per taxon) or "genome" (one row per MAG)
+# Sample names shown in the plot (left: name used above, right: label)
+SAMPLE_LABELS <- c("S000" = "D000", "H1400" = "D1400")
+LEVEL_PREFIX  <- TRUE    # show taxonomic level before names, e.g. "g: Nitrospira"
+DROP_EMPTY_ROWS <- TRUE  # drop rows with no reads in any sample (only 0 and/or n.r.)
+LOG_SCALE   <- TRUE
+LEGEND_MAX  <- NULL      # e.g. 10: values above 10 get the top colour and the legend shows ">10";
+                         # NULL = no cap
+SHOW_VALUES <- TRUE
+BASE_SIZE   <- 10        # base font size for theme_all_you_can_peat (text is 1.5x this)
+# Heatmap colours, low -> high (blue -> yellow -> orange)
+HEAT_COLOURS <- c("#313695", "#4575B4", "#74ADD1", "#ABD9E9", "#FEE090", "#FDAE61", "#F46D43")
+THREADS     <- 8
+
+# --- Your theme -------------------------------------------------------------------
+theme_all_you_can_peat <- function(base_size = 12) {
+  peat_colors <<- c(
+    "#4A6FA5", # slate blue
+    "#C47B8A", # dusty rose
+    "#7A9E7E", # sage green
+    "#B5A08A", # warm stone
+    "#5B9BAD", # soft teal
+    "#8A7FAD"  # muted lavender
+  )
+  theme_minimal(base_size = base_size) %+replace%
+    theme(
+      text             = element_text(family = "Times New Roman", color = "#2C2C2C"),
+      plot.title       = element_text(size = base_size * 1.5, face = "bold", color = "black", hjust = 0),
+      axis.title       = element_text(size = base_size * 1.5, color = "black"),
+      axis.line        = element_line(color = "black", linewidth = 0.5),
+      axis.text        = element_text(size = base_size * 1.5, color = "black"),
+      axis.ticks       = element_line(color = "#CCCCCC"),
+      panel.grid.major = element_line(color = "#E8E8E8", linewidth = 0.4),
+      legend.title     = element_text(size = base_size * 1.8),
+      legend.text      = element_text(size = base_size * 1.5),
+      strip.text       = element_text(face = "bold", color = "#444444")
+    )
+}
+scale_color_peat <- function(...) scale_color_manual(values = peat_colors, ...)
+scale_fill_peat  <- function(...) scale_fill_manual(values = peat_colors, ...)
+site_colours <- c(AB = "sienna4", HW = "steelblue2", LW = "forestgreen")
+scale_site <- list(
+  scale_fill_manual(values = site_colours, name = "SampleSite"),
+  scale_colour_manual(values = site_colours, name = "SampleSite")
+)
+
+# =============================================================================
+dir.create(OUT_DIR, showWarnings = FALSE, recursive = TRUE)
+names(markers) <- toupper(names(markers))
+
+# -----------------------------------------------------------------------------
+# 1. featureCounts per sample (skipped if that sample's count table exists)
+# -----------------------------------------------------------------------------
+read_gff_cds <- function(path) {
+  g <- fread(cmd = paste("grep -v '^#'", shQuote(path), "| awk -F'\\t' 'NF>=9 && $3==\"CDS\"'"),
+             sep = "\t", header = FALSE, quote = "",
+             col.names = c("seqid", "src", "type", "start", "end", "score", "strand", "phase", "attr"))
+  g[, .(GeneID = sub("^.*?(^|;)ID=([^;]+).*$", "\\2", attr, perl = TRUE),
+        Chr = sub(BIN_PREFIX_REGEX, "", seqid, perl = TRUE),
+        Start = start, End = end, Strand = strand)]
+}
+
+for (s in names(samples)) {
+  counts_file <- file.path(OUT_DIR, paste0("gene_counts_", s, ".tsv"))
+  if (file.exists(counts_file)) { message(s, ": using existing ", counts_file); next }
+  
+  message(s, ": reading DRAM GFFs ...")
+  saf <- rbindlist(lapply(file.path(samples[[s]]$dram, "genes.gff"), read_gff_cds))
+  message(s, ": ", format(nrow(saf), big.mark = ","), " genes; example contig names after removing bin name:")
+  print(head(unique(saf$Chr), 3))
+  
+  library(Rsubread)
+  message(s, ": running featureCounts ...")
+  fc <- featureCounts(
+    files = samples[[s]]$bam,
+    annot.ext = as.data.frame(saf),
+    isGTFAnnotationFile = FALSE,     # SAF table built above
+    isLongRead = TRUE,
+    allowMultiOverlap = TRUE,
+    primaryOnly = TRUE,
+    nthreads = THREADS
+  )
+  print(fc$stat)
+  if (fc$stat[fc$stat$Status == "Assigned", 2] == 0) {
+    stop("No reads assigned for ", s, ". The contig names probably don't match the BAM.\n",
+         "Compare the names printed above with:  samtools view -H 1-NP.bam | grep -m3 '^@SQ'")
+  }
+  out <- data.table(GeneID = fc$annotation$GeneID, Length = fc$annotation$Length,
+                    count = as.numeric(fc$counts[, 1]))
+  fwrite(out, counts_file, sep = "\t")
+}
+
+# -----------------------------------------------------------------------------
+# 2. RPKM per sample
+# -----------------------------------------------------------------------------
+rpkm <- rbindlist(lapply(names(samples), function(s) {
+  tm <- samples[[s]]$total_mapped
+  if (!file.exists(tm)) {
+    stop("Missing ", tm, "\nMake it with:\n  samtools view -c -F 2308 ",
+         samples[[s]]$bam, " > ", tm)
+  }
+  total <- as.numeric(readLines(tm)[1])
+  message(s, ": total mapped reads = ", formatC(total, format = "d", big.mark = ","))
+  ct <- fread(file.path(OUT_DIR, paste0("gene_counts_", s, ".tsv")))
+  ct[, `:=`(sample = s, RPKM = count * 1e9 / (Length * total))]
+  ct
+}))
+
+# -----------------------------------------------------------------------------
+# 3. Marker genes from each sample's DRAM annotations (+ taxonomy)
+# -----------------------------------------------------------------------------
+read_markers <- function(path) {
+  cols <- strsplit(readLines(path, n = 1), "\t")[[1]]
+  ko_cols <- intersect(c("ko_id", "kegg_id"), cols)
+  if (!length(ko_cols)) stop("No 'ko_id' or 'kegg_id' column in ", path)
+  a <- fread(path, select = c(1L, match(c("fasta", ko_cols), cols)))
+  setnames(a, 1, "gene_id")
+  a %>%
+    pivot_longer(all_of(ko_cols), values_to = "ko") %>%
+    filter(!is.na(ko), ko != "") %>%
+    separate_rows(ko, sep = "[,;]") %>%
+    mutate(ko = toupper(str_trim(ko))) %>%
+    filter(ko %in% names(markers)) %>%
+    distinct(gene_id, fasta, ko)
+}
+
+levels_gtdb <- c(domain = "d__", phylum = "p__", class = "c__", order = "o__",
+                 family = "f__", genus = "g__", species = "s__")
+tax_label <- function(tax, level, prefix = FALSE) {
+  ranks <- str_split(ifelse(is.na(tax), "", tax), ";")
+  idx <- match(level, names(levels_gtdb))
+  short <- function(i) substr(levels_gtdb[i], 1, 1)   # "g", "f", ...
+  sapply(ranks, function(r) {
+    r <- str_trim(r)
+    get_rank <- function(i) {
+      x <- r[startsWith(r, levels_gtdb[i])]
+      if (length(x) == 0) return("")
+      sub("^[a-z]__", "", x[1])
+    }
+    name <- get_rank(idx)
+    if (name != "") return(if (prefix) paste0(short(idx), ": ", name) else name)
+    for (i in rev(seq_len(idx - 1))) {
+      up <- get_rank(i)
+      if (up != "") {
+        return(if (prefix) paste0(short(i), ": ", up, " (unclassified ", short(idx), ")")
+               else paste0("Unclassified ", up))
+      }
+    }
+    "Unclassified"
+  })
+}
+
+marker_rpkm <- bind_rows(lapply(names(samples), function(s) {
+  message(s, ": finding marker genes in DRAM annotations ...")
+  mk <- bind_rows(lapply(file.path(samples[[s]]$dram, "annotations.tsv"), read_markers)) %>%
+    mutate(marker = markers[ko], sample = s)
+  
+  b <- fread(samples[[s]]$bins_tsv)
+  if (!all(c(BIN_COL, TAX_COL) %in% names(b))) {
+    stop("Column '", BIN_COL, "' or '", TAX_COL, "' not found in ", samples[[s]]$bins_tsv,
+         "\nAvailable columns: ", paste(names(b), collapse = ", "))
+  }
+  b <- b[, .(fasta = sub("\\.fa$", "", get(BIN_COL)), tax = get(TAX_COL))]
+  
+  res <- mk %>%
+    inner_join(rpkm[sample == s, .(GeneID, RPKM)], by = c("gene_id" = "GeneID")) %>%
+    left_join(b, by = "fasta")
+  if (nrow(res) < nrow(mk)) warning(s, ": ", nrow(mk) - nrow(res),
+                                    " marker genes not found in the count table")
+  message(s, ": marker gene copies: ", nrow(res))
+  res
+}))
+
+not_found <- setdiff(markers, marker_rpkm$marker)
+if (length(not_found)) message("No genes found in any sample for: ", paste(not_found, collapse = ", "))
+if (nrow(marker_rpkm) == 0) stop("None of the marker KOs were found.")
+
+marker_rpkm <- marker_rpkm %>%
+  mutate(taxon = tax_label(tax, TAX_LEVEL, prefix = LEVEL_PREFIX),
+         phylum = tax_label(tax, "phylum"))
+
+per_genome <- marker_rpkm %>%
+  group_by(marker, ko, sample, fasta, phylum, taxon) %>%
+  summarise(n_copies = n(), RPKM = sum(RPKM), .groups = "drop") %>%
+  arrange(marker, phylum, taxon, sample)
+fwrite(per_genome, file.path(OUT_DIR, "marker_gene_rpkm_per_genome.tsv"), sep = "\t")
+
+# -----------------------------------------------------------------------------
+# 4. Heatmap
+# -----------------------------------------------------------------------------
+if (AGGREGATE == "taxon") {
+  plot_df <- per_genome %>%
+    group_by(marker, phylum, taxon, sample) %>%
+    summarise(n_mags = n(), RPKM = sum(RPKM), .groups = "drop") %>%
+    group_by(marker, taxon) %>%
+    mutate(row = paste0(taxon, " (", paste0(n_mags, collapse = "/"), ")")) %>%
+    ungroup()
+} else {
+  plot_df <- per_genome %>% mutate(row = paste0(taxon, " | ", fasta))
+}
+
+# Fill in samples where the taxon/MAG was not recovered (n.r.)
+plot_long <- plot_df %>%
+  select(marker, phylum, row, sample, RPKM) %>%
+  complete(nesting(marker, phylum, row), sample = names(samples)) %>%
+  mutate(status = ifelse(is.na(RPKM), "n.r.", ifelse(RPKM > 0, "value", "zero")))
+
+# Drop rows without reads in any sample (only "0" and/or "n.r.")
+if (DROP_EMPTY_ROWS) {
+  keep_rows <- plot_long %>% group_by(marker, row) %>%
+    summarise(any_reads = any(RPKM > 0, na.rm = TRUE), .groups = "drop")
+  n_drop <- sum(!keep_rows$any_reads)
+  if (n_drop) message("Dropped ", n_drop, " row(s) with no reads in any sample: ",
+                      paste(head(paste0(keep_rows$marker, " / ", keep_rows$row)[!keep_rows$any_reads], 10),
+                            collapse = "; "), if (n_drop > 10) " ..." else "")
+  plot_long <- plot_long %>% semi_join(filter(keep_rows, any_reads), by = c("marker", "row"))
+}
+
+sample_lab <- ifelse(names(samples) %in% names(SAMPLE_LABELS),
+                     SAMPLE_LABELS[names(samples)], names(samples))
+plot_long <- plot_long %>%
+  mutate(sample = factor(sample, levels = names(samples), labels = sample_lab),
+         marker = factor(marker, levels = unique(markers)))
+fwrite(plot_long, file.path(OUT_DIR, "marker_gene_rpkm_heatmap_table.tsv"), sep = "\t")
+
+row_order <- plot_long %>%
+  group_by(row, phylum) %>% summarise(tot = sum(RPKM, na.rm = TRUE), .groups = "drop") %>%
+  arrange(desc(phylum), tot) %>% pull(row) %>% unique()
+plot_long$row <- factor(plot_long$row, levels = row_order)
+plot_long$fillv <- ifelse(plot_long$status == "value", plot_long$RPKM,
+                          ifelse(plot_long$status == "zero" & !LOG_SCALE, 0, NA))
+
+# Plain numbers instead of scientific notation (0.1, 1, 10 ... and ">10" for a cap)
+plain_num <- function(x) sapply(x, function(v) if (is.na(v)) NA_character_ else
+  format(signif(v, 2), scientific = FALSE, drop0trailing = TRUE, trim = TRUE, big.mark = ","))
+legend_breaks <- function(lims) {
+  if (!LOG_SCALE) return(scales::extended_breaks()(lims))
+  b <- scales::breaks_log(n = 6)(lims)
+  if (!is.null(LEGEND_MAX)) b <- c(b[b < LEGEND_MAX * 0.99], LEGEND_MAX)
+  b
+}
+legend_labels <- function(x) {
+  l <- plain_num(x)
+  if (!is.null(LEGEND_MAX)) l[!is.na(x) & abs(x - LEGEND_MAX) < 1e-9 * LEGEND_MAX] <-
+    paste0(">", plain_num(LEGEND_MAX))
+  l
+}
+
+p <- ggplot(plot_long, aes(x = sample, y = row)) +
+  geom_tile(data = filter(plot_long, status == "n.r."), fill = "white",
+            colour = "grey80", linewidth = 0.4) +
+  geom_tile(data = filter(plot_long, status != "n.r."), aes(fill = fillv),
+            colour = "white", linewidth = 0.4) +
+  # horizontal lines framing each marker gene panel
+  geom_hline(yintercept = c(-Inf, Inf), colour = "black", linewidth = 0.7) +
+  facet_grid(marker ~ ., scales = "free_y", space = "free_y", switch = "y") +
+  scale_y_discrete(expand = c(0, 0)) +
+  scale_fill_gradientn(name = "RPKM", colours = HEAT_COLOURS,
+                       trans = if (LOG_SCALE) "log10" else "identity",
+                       limits = if (is.null(LEGEND_MAX)) NULL else c(NA, LEGEND_MAX),
+                       oob = scales::squish,
+                       breaks = legend_breaks, labels = legend_labels,
+                       na.value = "grey85") +
+  labs(x = NULL, y = NULL) +
+  theme_all_you_can_peat(base_size = BASE_SIZE) +
+  # heatmap-specific adjustments on top of your theme
+  theme(panel.grid = element_blank(),
+        panel.grid.major = element_blank(),
+        axis.ticks = element_blank(),
+        axis.line = element_blank(),
+        panel.spacing.y = unit(8, "pt"),
+        text = element_text(family = "Times New Roman", color = "#2C2C2C"),
+        axis.text = element_text(family = "Times New Roman", color = "#2C2C2C",
+                                 size = BASE_SIZE * 1.5),
+        axis.text.x = element_text(face = "bold"),
+        legend.title = element_text(family = "Times New Roman", color = "#2C2C2C"),
+        legend.text = element_text(family = "Times New Roman", color = "#2C2C2C"),
+        strip.placement = "outside",
+        strip.text.y.left = element_text(family = "Times New Roman", color = "#2C2C2C",
+                                         angle = 0, face = "bold.italic",
+                                         size = BASE_SIZE * 1.5))
+
+if (SHOW_VALUES) {
+  v <- if (LOG_SCALE) log10(plot_long$fillv) else plot_long$fillv
+  rel <- (v - min(v, na.rm = TRUE)) / max(diff(range(v, na.rm = TRUE)), 1e-9)
+  plot_long$txt_col <- ifelse(plot_long$status == "n.r.", "grey50",
+                              ifelse(is.na(rel) | rel > 0.3, "#2C2C2C", "white"))
+  plot_long$lab <- ifelse(plot_long$status == "n.r.", "n.r.",
+                          ifelse(plot_long$status == "zero", "0",
+                                 plain_num(plot_long$RPKM)))
+  p <- p + geom_text(data = plot_long, aes(label = lab, colour = txt_col),
+                     size = BASE_SIZE * 1.2 / .pt, family = "Times New Roman") +
+    scale_colour_identity()
+}
+
+row_in <- BASE_SIZE * 1.5 / 72 * 1.7          # height per row (inches)
+h <- 2 + nrow(distinct(plot_long, marker, row)) * row_in + 0.35 * nlevels(droplevels(plot_long$marker))
+w <- 3.5 + max(nchar(as.character(row_order))) * BASE_SIZE * 1.5 / 72 * 0.5 +
+  1.6 * length(samples)
+ggsave(file.path(OUT_DIR, "marker_gene_rpkm_heatmap.pdf"), p, width = w, height = h,
+       device = cairo_pdf, limitsize = FALSE)
+ggsave(file.path(OUT_DIR, "marker_gene_rpkm_heatmap.png"), p, width = w, height = h,
+       dpi = 300, limitsize = FALSE)
+message("Done. Output in: ", OUT_DIR)
