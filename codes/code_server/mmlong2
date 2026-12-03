@@ -1,1 +1,77 @@
+#!/usr/bin/bash -l
+#SBATCH --job-name=qc_mmlong2_S000/qc_mmlong2_H1400
+#SBATCH --output=job_%j_%x.out
+#SBATCH --error=job_%j_%x.err
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --ntasks-per-node=1
+#SBATCH --cpus-per-task=90
+#SBATCH --mem=997G
+#SBATCH --time=7-00:00:00
+#SBATCH --mail-type=ALL
+#SBATCH --mail-user=bio-26-BT-7-6@student.aau.dk
+
+
+# Set variables
+dir_raw="/raw_data/CMS/202610_peatland"
+dir_work="${HOME}/peatland_LP5"
+dir_reads="${dir_work}/fastq"
+dir_out="${dir_work}/mmlong_v1.2.1"
+dir_sif="/home/bio.aau.dk/cms/software/containers"
+bam="2609_LP5_ABC1_S000.PBM41293.dorado1.4.0.bm5.2.0_sup.sim.mod4mC_5mC_6mA"/"2609_LP5_ABC1_H1400.PBM41293.dorado1.4.0.bm5.2.0_sup.sim.mod4mC_5mC_6mA"
+sample="LP5_ABC1_S000"/"LP5_ABC1_H1400"
+
+set -euo pipefail
+
+mkdir -p ${dir_reads} ${dir_out}
+
+# Convert BAM to FASTQ
+echo "Converting BAM to FASTQ..."
+singularity exec \
+    --bind ${dir_raw}:/data/raw:ro \
+    --bind ${dir_reads}:/data/fastq \
+    ${dir_sif}/samtools.sif \
+    samtools fastq \
+        --threads 16 \
+        /data/raw/${bam}.bam \
+    | gzip > ${dir_reads}/${sample}_raw.fastq.gz
+
+# Trim adapters and filter reads
+echo "Trimming and filtering reads..."
+singularity exec \
+    --bind ${dir_reads}:/data/fastq \
+    ${dir_sif}/porechop_abi.sif \
+    porechop_abi \
+        --input /data/fastq/${sample}_raw.fastq.gz \
+        --threads 16 \
+        --discard_middle \
+    | singularity exec \
+        ${dir_sif}/chopper.sif \
+        chopper \
+            --quality 10 \
+            --minlength 200 \
+            --threads 16 \
+    | gzip > ${dir_reads}/${sample}.fastq.gz
+
+rm ${dir_reads}/${sample}_raw.fastq.gz
+
+# Run mmlong2
+echo "Running mmlong2..."
+conda activate /projects/microflora_danica/mmlong2/conda/mmlong2_v1.2.1
+
+mmlong2 \
+    -np ${dir_reads}/${sample}.fastq.gz \
+    -o ${dir_out}/${sample}_mmlongv121 \
+    -p 90 \
+    -myl \
+    -rrna /home/bio.aau.dk/chj/For_Thomas_P/mfd_database/2023-09-26_MFD_ssu_database_trunc.fa \
+    -gtdb /databases/GTDB/gtdbtk_packages/GTDB-TK_release226_2025_04_11/ 
+    -bkt /databases/bakta/20260929/db/* 
+    -mtb /projects/microflora_danica/mmlong2/db/metabuli_gtdb232/gtdb+human+virus 
+    -gunc /projects/students/bio-26-BT-7-6/mmlong2_db_v1.2.1/gunc_db_progenomes2.1.dmnd 
+    -run binning \
+    -bin extended \
+    -scl
+
+echo "=== Finished ${sample} ==="
 
