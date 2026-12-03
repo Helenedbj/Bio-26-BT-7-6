@@ -1,0 +1,50 @@
+wget https://raw.githubusercontent.com/WrightonLabCSU/DRAM/master/environment.yaml
+conda env create -f environment.yaml -n DRAM
+
+conda activate DRAM
+
+#download KEGG database
+git clone https://github.com/FlyPythons/KEGGTools.git
+DRAM-setup.py prepare_databases --output_dir DRAM_data --kegg_loc kegg.pep
+
+
+#!/usr/bin/bash -l
+
+#SBATCH --job-name=dram_S000_MAGs
+
+#SBATCH --output=job_%j_%x.out
+
+#SBATCH --error=job_%j_%x.err
+
+#SBATCH --nodes=1
+
+#SBATCH --ntasks=1
+
+#SBATCH --ntasks-per-node=1
+
+#SBATCH --cpus-per-task=20
+
+#SBATCH --mem=250G
+
+#SBATCH --partition=low-mem
+
+#SBATCH --time=14-00:00:00
+
+#SBATCH --mail-type=ALL
+
+#SBATCH --mail-user=bio-26-BT-7-6@student.aau.dk
+
+
+
+conda activate /home/bio.aau.dk/jm12em/.conda/envs/dram-v1.4.6-kegg
+
+
+#mkdir -p annotation_DRAM_20260807
+
+#less /home/bio.aau.dk/chj/NNF_AD/analysis/mmlong_v1.2.1/02-drep/drep_7495_MAGs_0.95/data_tables/dereplicated_2401_bins_list_final.tsv | while read line; do echo "/usr/bin/time -v DRAM.py annotate -i /home/bio.aau.dk/chj/NNF_AD/analysis/mmlong_v1.2.1/00-MAGs/mdbg_myloasm_MAGs_11436/${line}.fa --threads 4 -o annotation_DRAM_20260807/${line}"; done > dram-annotate.sh
+
+#cat dram-annotate.sh | parallel -j10 -k &> dram.log
+
+DRAM.py annotate -i /home/student.aau.dk/ha15ip/peatland_LP5/mmlong_v1.2.1/LP5_ABC1_H1400_mmlongv121/results/bins -o /home/student.aau.dk/ha15ip/peatland_LP5_analysis/H1400_DRAM_annotate
+
+DRAM.py distill -i /home/student.aau.dk/ha15ip/peatland_LP5_analysis/H1400_DRAM_annotate -o /home/student.aau.dk/ha15ip/peatland_LP5_analysis/H1400_DRAM_distill --trna_path annotation_DRAM_20260807/merged_trnas.tsv --rrna_path annotation_DRAM_20260807/merged_rrnas.tsv
