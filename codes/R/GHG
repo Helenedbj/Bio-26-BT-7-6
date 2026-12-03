@@ -46,15 +46,102 @@ group_site <- data_long |>
   mutate(site_group = str_sub(site, 1, 3))   # HWC1, HWC2 -> HWC
 
 data_long |>
-  filter(variable == "CH4_DRY mean") |>
+  filter(variable == "FCH4_DRY") |>
   ggplot(aes(x = site_group, y = value, colour = site)) +
   geom_jitter(width = 0.1, height = 0) +
-  labs(x = "site", y = "CH4 (dry mean)") +
+  labs(x = "site", y = "CH4 flux [nmol+1m-2s-1]") +
   theme_all_you_can_peat() +
   facet_wrap(~week)
 
+#tilføj week og unit
+ch4 <- data_long |>
+  filter(variable == "FCH4_DRY")
+
+ch4_aov <- aov(value ~ site_group, data = ch4)
+summary(ch4_aov)
+
+ch4_tukey <- TukeyHSD(ch4_aov)
 
 
+#removing outliers
+data_long |>
+  filter(variable == "FCH4_DRY") |>
+  group_by(site_group) |>
+  ggplot(aes(x = site_group, y= value, fill = site_group)) +
+  geom_boxplot() +
+  labs(x = "Site", y = expression(CH[4]~flux~"["*nmol~m^-2~s^-1*"]")) +
+  theme_all_you_can_peat() +
+  scale_site
+
+
+data_long %>%
+  filter(variable == "FCO2_DRY") %>%
+  group_by(site_group) %>%
+  ggplot(aes(x = site_group, y= value, fill = site_group)) +
+  geom_boxplot() +
+  labs(x = "Site", y = expression(CO[2]~flux~"["*mu*mol~m^-2~s^-1*"]")) +
+  theme_all_you_can_peat() +
+  scale_site
+
+
+#combining CH4 and CO2 flux in CO2 equivalents:
+co2e <- data_long %>%
+  filter(variable == "FCH4_DRY") %>%
+  mutate(value = (value*28)/1000,
+         variable = "co2e")
+
+co2 <- data_long |>
+  filter(variable == "FCO2_DRY") %>%
+  mutate(variable = "co2e")
+
+co2_ch4 <- bind_rows(co2e, co2)
+
+
+data_long |>
+  filter(variable == "FCH4_DRY") |>
+  filter(LABEL != "2026_1910_LP20_LWC2") |>
+  group_by(site_group) |>
+  summarise(
+    mean = mean(value, na.rm = TRUE),
+    sd = sd(value, na.rm = TRUE)
+  ) |>
+  ggplot(aes(x = site_group, y = mean, fill = site_group)) +
+  geom_col(width = 0.6) +
+  geom_errorbar(aes(ymin = mean - sd, ymax = mean + sd), width = 0.2) +
+  scale_y_continuous(breaks = seq(-20, 80, by = 10)) + 
+  labs(x = "Site", y = expression(CH[4]~flux~"["*nmol~m^-2~s^-1*"]")) +
+  theme_all_you_can_peat() +
+  scale_site
+
+co2_ch4 |>
+  filter(!LABEL %in% c("2026_1910_LP20_LWC2", "2026_0510_LP20_HWC1")) |>
+  group_by(site_group) |>
+  summarise(
+    mean = mean(value, na.rm = TRUE),
+    sd = sd(value, na.rm = TRUE)
+  ) |>
+  ggplot(aes(x = site_group, y = mean, fill = site_group)) +
+  geom_col(width = 0.6) +
+  geom_errorbar(aes(ymin = mean - sd, ymax = mean + sd), width = 0.2) +
+  scale_y_continuous(breaks = seq(0, 3, by = 0.5)) + 
+  labs(x = "Site", y = expression(CO[2]~e~flux~"["*mu*mol~m^-2~s^-1*"]")) +
+  theme_all_you_can_peat() +
+  scale_site
+
+
+
+ggsave(filename = "ghg_ch4_flux.png",
+       plot = last_plot(),
+       device = "png",
+       dpi = 300,
+       width = 15,
+       height = 10)
+
+ch4 |>
+  ggplot(aes(x = site_group, y = value)) +
+  geom_boxplot(outlier.shape = NA) +
+  geom_jitter(aes(colour = site), width = 0.15, alpha = 0.3, size = 0.8) +
+  labs(x = "Site group", y = "CH4 (dry)", colour = "Site")
 
 
 #Henter data
@@ -129,7 +216,7 @@ group_site |>
   labs(x = "site", y = "CH4 (dry)") +
   theme_classic() +
   facet_wrap(~DATE_TIME)
-       
+
 
 ch4 <- data_long |>
   filter(variable == "CH4_DRY")
@@ -197,4 +284,3 @@ ch4_summary <- ch4 |>
 date_aov <- aov(CH4_mean ~ date, data = ch4_summary)
 summary(date_aov)
 TukeyHSD(date_aov)
-
