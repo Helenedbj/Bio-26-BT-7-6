@@ -1,286 +1,440 @@
+# =============================================================================
+#  GHG analysis: CH4 and CO2 fluxes from peat soils (sites AB, HW, LW)
+# =============================================================================
+#
+#  Contents
+#   0. Packages and setup
+#   1. Theme, colours and helper functions
+#   2. Flux data: import and cleaning
+#   3. CH4 flux: figures and statistics
+#   4. CO2 flux
+#   5. CO2 equivalents (CO2 + CH4)
+#   6. Raw concentration data (one file per measurement)
+#   7. TG20 logger data
+#   8. Correlation: Bog-38 (MFD_g_1041749) vs. CH4 flux
+#
+# =============================================================================
+
+
+# ---- 0. Packages and setup --------------------------------------------------
+
+# install.packages("tidyverse")
 library(tidyverse)
 
 setwd("/projects/students/bio-26-BT-7-6/GHG analysis")
 
-data <- read_csv("GHG_data-Marie_Uni_PC.csv", skip = 1)
-names(data)
+# Measurements excluded as outliers
+outliers_ch4  <- c("2026_1910_LP20_LWC2")
+outliers_co2e <- c("2026_1910_LP20_LWC2", "2026_0510_LP20_HWC1")
 
-# Store units as a lookup table: one row per variable
-units <- data |>
+# GWP100 for CH4 (IPCC AR5). NB: GWP is defined on a MASS basis (kg CO2e per kg CH4)
+gwp_ch4 <- 28
+
+# Molar masses (g/mol), needed to apply the mass-based GWP to molar fluxes
+M_ch4 <- 16.04
+M_co2 <- 44.01
+
+# Date formats tried when parsing
+date_orders <- c("dmy HMS", "dmy HM", "dmy", "ymd HMS", "ymd")
+
+
+# ---- 1. Theme, colours and helper functions ---------------------------------
+
+peat_colors <- c(
+  "#4A6FA5", # slate blue
+  "#C47B8A", # dusty rose
+  "#7A9E7E", # sage green
+  "#B5A08A", # warm stone
+  "#5B9BAD", # soft teal
+  "#8A7FAD"  # muted lavender
+)
+
+# Custom theme. Uses `+` rather than `%+replace%`: replacing the root `text`
+# element wipes its size/margin/etc. and makes ggplot2 throw errors.
+# NB: "Times New Roman" must be installed on the machine, otherwise R falls
+# back to the default font with a warning.
+theme_all_you_can_peat <- function(base_size = 12) {
+  theme_minimal(base_size = base_size) +
+    theme(
+      text             = element_text(family = "Times New Roman", colour = "#2C2C2C"),
+      axis.title       = element_text(size = base_size * 1.5, colour = "black"),
+      axis.line        = element_line(colour = "black", linewidth = 0.5),
+      axis.text        = element_text(size = base_size * 1.5, colour = "black"),
+      axis.ticks       = element_line(colour = "#CCCCCC"),
+      panel.grid.major = element_line(colour = "#E8E8E8", linewidth = 0.4),
+      legend.title     = element_text(size = base_size * 1.8),
+      legend.text      = element_text(size = base_size * 1.5),
+      strip.text       = element_text(face = "bold", colour = "#444444")
+    )
+}
+
+scale_color_peat <- function(...) scale_color_manual(values = peat_colors, ...)
+scale_fill_peat  <- function(...) scale_fill_manual(values = peat_colors, ...)
+
+site_colours <- c(AB = "sienna4", HW = "steelblue2", LW = "forestgreen")
+scale_site <- list(
+  scale_fill_manual(values = site_colours, name = "Site"),
+  scale_colour_manual(values = site_colours, name = "Site")
+)
+
+# Axis labels
+lab_ch4  <- expression(CH[4]~flux~"["*nmol~m^-2~s^-1*"]")
+lab_co2  <- expression(CO[2]~flux~"["*mu*mol~m^-2~s^-1*"]")
+lab_co2e <- expression(CO[2]*"-eq"~flux~"["*mu*mol~m^-2~s^-1*"]")
+
+# Mean and SD per site_group
+summarise_by_site <- function(df) {
+  df |>
+    group_by(site_group) |>
+    summarise(
+      mean = mean(value, na.rm = TRUE),
+      sd   = sd(value, na.rm = TRUE),
+      n    = sum(!is.na(value)),
+      .groups = "drop"
+    )
+}
+
+# Boxplot per site
+plot_box <- function(df, y_lab) {
+  ggplot(df, aes(x = site_group, y = value, fill = site_group)) +
+    geom_boxplot() +
+    labs(x = "Site", y = y_lab) +
+    theme_all_you_can_peat() +
+    scale_site
+}
+
+# Bar chart of mean ± SD per site
+plot_mean_sd <- function(df, y_lab, y_breaks) {
+  summarise_by_site(df) |>
+    ggplot(aes(x = site_group, y = mean, fill = site_group)) +
+    geom_col(width = 0.6) +
+    geom_errorbar(aes(ymin = mean - sd, ymax = mean + sd), width = 0.2) +
+    scale_y_continuous(breaks = y_breaks) +
+    labs(x = "Site", y = y_lab) +
+    theme_all_you_can_peat() +
+    scale_site
+}
+
+# Save a figure with fixed settings
+save_plot <- function(plot, filename) {
+  ggsave(filename = filename, plot = plot, device = "png",
+         dpi = 300, width = 15, height = 10)
+}
+
+
+# ---- 2. Flux data: import and cleaning --------------------------------------
+
+flux_raw <- read_csv("GHG_data-Marie_Uni_PC.csv", skip = 1)
+
+# The first row holds the units -> keep it as a lookup table
+flux_units <- flux_raw |>
   slice(1) |>
   pivot_longer(everything(), names_to = "variable", values_to = "unit")
 
-# Remove the units row and re-detect column types (numbers, dates, etc.)
-data <- data |>
+# Drop the units row, re-guess column types, add date, ISO week and site
+flux <- flux_raw |>
   slice(-1) |>
   type_convert() |>
   select(-`DATE_TIME range`, -`DATE_TIME mean`) |>
   mutate(
     `DATE_TIME initial_value` = as_date(parse_date_time(
-      as.character(`DATE_TIME initial_value`),
-      orders = c("dmy HMS", "dmy HM", "dmy", "ymd HMS", "ymd")
+      as.character(`DATE_TIME initial_value`), orders = date_orders
     )),
     week = isoweek(`DATE_TIME initial_value`),
     .after = `DATE_TIME initial_value`
+  ) |>
+  mutate(
+    site       = str_extract(LABEL, "[^_]+$"),  # e.g. "LWC2" (site + collar)
+    site_group = str_sub(site, 1, 2)            # e.g. "LW"
   )
 
-# Pivot to long format and attach units
-data_long <- data |>
+# Long format with units attached
+flux_long <- flux |>
   pivot_longer(
-    cols = where(is.numeric) & !week,
-    names_to = "variable",
+    cols      = where(is.numeric) & !week,
+    names_to  = "variable",
     values_to = "value"
   ) |>
-  left_join(units, by = "variable")
+  left_join(flux_units, by = "variable")
+
+ch4_flux <- flux_long |> filter(variable == "FCH4_DRY")
+co2_flux <- flux_long |> filter(variable == "FCO2_DRY")
 
 
+# ---- 3. CH4 flux: figures and statistics ------------------------------------
 
+# --- 3a. Exploratory figures ---
 
-data_long <- data_long |>
-  mutate(
-    site = str_extract(LABEL, "[^_]+$"),
-    site_group = str_sub(site, 1, 2)
-  )
-
-group_site <- data_long |>
-  mutate(site_group = str_sub(site, 1, 3))   # HWC1, HWC2 -> HWC
-
-data_long |>
-  filter(variable == "FCH4_DRY") |>
+# All measurements, faceted by week
+ch4_flux |>
   ggplot(aes(x = site_group, y = value, colour = site)) +
   geom_jitter(width = 0.1, height = 0) +
-  labs(x = "site", y = "CH4 flux [nmol+1m-2s-1]") +
+  labs(x = "Site", y = lab_ch4, colour = "Collar") +
   theme_all_you_can_peat() +
   facet_wrap(~week)
 
-#tilføj week og unit
-ch4 <- data_long |>
-  filter(variable == "FCH4_DRY")
+# Boxplot (to spot outliers)
+plot_box(ch4_flux, lab_ch4)
 
-ch4_aov <- aov(value ~ site_group, data = ch4)
-summary(ch4_aov)
-
-ch4_tukey <- TukeyHSD(ch4_aov)
-
-
-#removing outliers
-data_long |>
-  filter(variable == "FCH4_DRY") |>
-  group_by(site_group) |>
-  ggplot(aes(x = site_group, y= value, fill = site_group)) +
-  geom_boxplot() +
-  labs(x = "Site", y = expression(CH[4]~flux~"["*nmol~m^-2~s^-1*"]")) +
-  theme_all_you_can_peat() +
-  scale_site
-
-
-data_long %>%
-  filter(variable == "FCO2_DRY") %>%
-  group_by(site_group) %>%
-  ggplot(aes(x = site_group, y= value, fill = site_group)) +
-  geom_boxplot() +
-  labs(x = "Site", y = expression(CO[2]~flux~"["*mu*mol~m^-2~s^-1*"]")) +
-  theme_all_you_can_peat() +
-  scale_site
-
-
-#combining CH4 and CO2 flux in CO2 equivalents:
-co2e <- data_long %>%
-  filter(variable == "FCH4_DRY") %>%
-  mutate(value = (value*28)/1000,
-         variable = "co2e")
-
-co2 <- data_long |>
-  filter(variable == "FCO2_DRY") %>%
-  mutate(variable = "co2e")
-
-co2_ch4 <- bind_rows(co2e, co2)
-
-
-data_long |>
-  filter(variable == "FCH4_DRY") |>
-  filter(LABEL != "2026_1910_LP20_LWC2") |>
-  group_by(site_group) |>
-  summarise(
-    mean = mean(value, na.rm = TRUE),
-    sd = sd(value, na.rm = TRUE)
-  ) |>
-  ggplot(aes(x = site_group, y = mean, fill = site_group)) +
-  geom_col(width = 0.6) +
-  geom_errorbar(aes(ymin = mean - sd, ymax = mean + sd), width = 0.2) +
-  scale_y_continuous(breaks = seq(-20, 80, by = 10)) + 
-  labs(x = "Site", y = expression(CH[4]~flux~"["*nmol~m^-2~s^-1*"]")) +
-  theme_all_you_can_peat() +
-  scale_site
-
-co2_ch4 |>
-  filter(!LABEL %in% c("2026_1910_LP20_LWC2", "2026_0510_LP20_HWC1")) |>
-  group_by(site_group) |>
-  summarise(
-    mean = mean(value, na.rm = TRUE),
-    sd = sd(value, na.rm = TRUE)
-  ) |>
-  ggplot(aes(x = site_group, y = mean, fill = site_group)) +
-  geom_col(width = 0.6) +
-  geom_errorbar(aes(ymin = mean - sd, ymax = mean + sd), width = 0.2) +
-  scale_y_continuous(breaks = seq(0, 3, by = 0.5)) + 
-  labs(x = "Site", y = expression(CO[2]~e~flux~"["*mu*mol~m^-2~s^-1*"]")) +
-  theme_all_you_can_peat() +
-  scale_site
-
-
-
-ggsave(filename = "ghg_ch4_flux.png",
-       plot = last_plot(),
-       device = "png",
-       dpi = 300,
-       width = 15,
-       height = 10)
-
-ch4 |>
+# Boxplot with individual measurements on top
+ch4_flux |>
   ggplot(aes(x = site_group, y = value)) +
   geom_boxplot(outlier.shape = NA) +
-  geom_jitter(aes(colour = site), width = 0.15, alpha = 0.3, size = 0.8) +
-  labs(x = "Site group", y = "CH4 (dry)", colour = "Site")
+  labs(x = "Site", y = lab_ch4, colour = "Collar") +
+  theme_all_you_can_peat()
+
+# --- 3b. One-way ANOVA between sites ---
+
+# All measurements (outliers included)
+ch4_aov <- aov(value ~ site_group, data = ch4_flux)
+summary(ch4_aov)
+TukeyHSD(ch4_aov)
+
+# Outliers removed
+ch4_no_out <- ch4_flux |>
+  filter(!LABEL %in% outliers_ch4)
+
+ch4_aov_no_out <- aov(value ~ site_group, data = ch4_no_out)
+summary(ch4_aov_no_out)
+TukeyHSD(ch4_aov_no_out)
+
+# --- 3c. Within site AB: differences between weeks and collars ---
+
+ch4_flux_AB <- ch4_flux |>
+  filter(site_group == "AB") |>
+  mutate(week = factor(week), site = factor(site))  # treat as categories
+
+# Check the design: should be 1 measurement per collar x week
+count(ch4_flux_AB, site, week)
+
+# Between weeks
+week_AB_aov <- aov(value ~ week, data = ch4_flux_AB)
+summary(week_AB_aov)
+TukeyHSD(week_AB_aov)
+
+# Between collars
+collar_AB_aov <- aov(value ~ site, data = ch4_flux_AB)
+summary(collar_AB_aov)
+TukeyHSD(collar_AB_aov)
+
+# Collar + week together (additive model, no interaction because n = 1 per cell)
+collar_week_AB_aov <- aov(value ~ site + week, data = ch4_flux_AB)
+summary(collar_week_AB_aov)
+TukeyHSD(collar_week_AB_aov)
+
+# --- 3d. Final figure: mean ± SD without outliers ---
+
+p_ch4 <- plot_mean_sd(ch4_no_out, lab_ch4, y_breaks = seq(-20, 80, by = 10)) +
+  theme(
+    axis.title = element_text(size = 30),  # axis titles ("Site", "CH4 flux ...")
+    axis.text  = element_text(size = 26)   # axis values (AB/HW/LW, -20 ... 80)
+  )
+p_ch4
+save_plot(p_ch4, "ghg_ch4_flux.png")
 
 
-#Henter data
-df <- read.table("TG20-01684-2026-10-01T000000.data", header = TRUE, sep = ",")
+# ---- 4. CO2 flux ------------------------------------------------------------
 
-#Nu er kolonner splittet så hver kategori passer til kolonnen under
-col_names <- strsplit(readLines("TG20-01684-2026-10-01T000000.data", n = 6)[6], "\t")[[1]]
-
-#Definér units:
-units <- strsplit(readLines("TG20-01684-2026-10-01T000000.data", n = 7)[7], "\t")[[1]]
-
-df <- read.table("TG20-01684-2026-10-01T000000.data", skip = 7, sep = "\t", header = FALSE)
-names(df) <- col_names
+plot_box(co2_flux, lab_co2)
 
 
-#Open csv files (detailed for each measurement)
-a <- read.csv("2026_10_05_T1_collar1.csv")
+# ---- 5. CO2 equivalents (CO2 + CH4) -----------------------------------------
+
+# CO2-eq per measurement, in µmol CO2-eq m-2 s-1:
+#   - CH4 is converted from nmol to µmol (/1000)
+#   - GWP is mass-based, so the molar CH4 flux is multiplied by
+#     GWP * M_CH4 / M_CO2 (= 28 * 16.04 / 44.01 ≈ 10.2), not by 28 directly
+co2e_flux <- flux |>
+  transmute(
+    LABEL, site, site_group, week,
+    variable = "co2e",
+    value    = FCO2_DRY + (FCH4_DRY / 1000) * gwp_ch4 * M_ch4 / M_co2
+  )
+
+p_co2e <- co2e_flux |>
+  filter(!LABEL %in% outliers_co2e) |>
+  plot_mean_sd(lab_co2e, y_breaks = seq(0, 3, by = 0.5)) +
+  theme(
+    axis.title = element_text(size = 30),  # axis titles
+    axis.text  = element_text(size = 26)   # axis values
+  )
+
+p_co2e
+save_plot(p_co2e, "ghg_co2e_flux.png")
 
 
-#Henter filerne med data ned
-files <- c("2026_0510_LP20_HWC1.csv", "2026_0510_LB20_HWC2.csv", "2026_0510_LP20_LWC1.csv",
-           "2026_0510_LP20_LWC2.csv", "2026_1410_LP05_ABC1_igen.csv", "2026_1410_LP05_ABC2.csv",
-           "2026_1410_LP20_HWC1.csv", "2026_1410_LP20_HWC2_ny.csv", "2026_1410_LP20_LWC1.csv",
-           "2026_1410_LP20_LWC2.csv", "2026_1910_LP05_ABC1.csv", "2026_1910_LP05_ABC2.csv",
-           "2026_1910_LP20_HWC1.csv", "2026_1910_LP20_HWC2.csv", "2026_1910_LP20_LWC1.csv",
-           "2026_1910_LP20_LWC2.csv")
+# ---- 6. Raw concentration data (one file per measurement) -------------------
 
+# NB: check "2026_0510_LB20_HWC2.csv" - all the others are "LP", so this may be
+# a typo in the file name. It must match the file on disk exactly.
+raw_files <- c(
+  "2026_0510_LP20_HWC1.csv",      "2026_0510_LB20_HWC2.csv",
+  "2026_0510_LP20_LWC1.csv",      "2026_0510_LP20_LWC2.csv",
+  "2026_1410_LP05_ABC1_igen.csv", "2026_1410_LP05_ABC2.csv",
+  "2026_1410_LP20_HWC1.csv",      "2026_1410_LP20_HWC2_ny.csv",
+  "2026_1410_LP20_LWC1.csv",      "2026_1410_LP20_LWC2.csv",
+  "2026_1910_LP05_ABC1.csv",      "2026_1910_LP05_ABC2.csv",
+  "2026_1910_LP20_HWC1.csv",      "2026_1910_LP20_HWC2.csv",
+  "2026_1910_LP20_LWC1.csv",      "2026_1910_LP20_LWC2.csv"
+)
 
-my_names <- c("DOY", "DATE_TIME", "PA", "T_PA", "ALTITUDE", "SATELLITES", 
-              "CH4_DRY", "CO2_DRY", "DIAGNOSTIC", "H2O", "TA", "TS_1", 
-              "EC_2", "SWC_2", "TS_2", "ETIME")
+stopifnot(all(file.exists(raw_files)))  # fail early if a file name is wrong
 
+raw_names <- c("DOY", "DATE_TIME", "PA", "T_PA", "ALTITUDE", "SATELLITES",
+               "CH4_DRY", "CO2_DRY", "DIAGNOSTIC", "H2O", "TA", "TS_1",
+               "EC_2", "SWC_2", "TS_2", "ETIME")
+
+# Read one raw file
 read_site <- function(f, sep = ",", dec = ".", n_skip = 3) {
   read_delim(
     f,
-    delim = sep,
-    skip = n_skip,
-    col_names = my_names,
-    col_types = "dcdddddddddddddd",
-    locale = locale(decimal_mark = dec),
+    delim          = sep,
+    skip           = n_skip,
+    col_names      = raw_names,
+    col_types      = "dcdddddddddddddd",
+    locale         = locale(decimal_mark = dec),
     show_col_types = FALSE
   ) |>
-    mutate(DATE_TIME = as_date(parse_date_time(DATE_TIME,
-                                               orders = c("dmy HMS", "dmy HM", "dmy", "ymd HMS", "ymd"))))
+    mutate(DATE_TIME = as_date(parse_date_time(DATE_TIME, orders = date_orders)))
 }
 
-glimpse(read_site(files[1]))
+glimpse(read_site(raw_files[1]))  # check a single file
 
-data_long <- files |>
+raw_long <- raw_files |>
   set_names() |>
-  map(read_site) |>                         
+  map(read_site) |>
   list_rbind(names_to = "file") |>
   mutate(
-    site = str_extract(file, "[A-Z]{3}[0-9]"),
+    site       = str_extract(file, "[A-Z]{3}[0-9]"),  # e.g. "HWC1"
+    site_group = str_sub(site, 1, 2),                 # e.g. "HW" (same as flux data)
+    date       = factor(DATE_TIME),
     .after = file
   ) |>
-  pivot_longer(
-    cols = where(is.numeric),
-    names_to = "variable",
-    values_to = "value"
-  )
+  pivot_longer(cols = where(is.numeric), names_to = "variable", values_to = "value")
 
-glimpse(data_long)
+raw_ch4 <- raw_long |> filter(variable == "CH4_DRY")
 
-group_site <- data_long |>
-  mutate(site_group = str_sub(site, 1, 3))   # HWC1, HWC2 -> HWC
+# --- Figures ---
 
-group_site |>
-  filter(variable == "CH4_DRY") |>
+# Per site, faceted by date
+raw_ch4 |>
   ggplot(aes(x = site_group, y = value)) +
-  geom_boxplot()+
-  labs(x = "site", y = "CH4 (dry)") +
+  geom_boxplot() +
+  labs(x = "Site", y = "CH4 (dry)") +
   theme_classic() +
   facet_wrap(~DATE_TIME)
 
-
-ch4 <- data_long |>
-  filter(variable == "CH4_DRY")
-
-ch4_aov <- aov(value ~ site, data = ch4)
-summary(ch4_aov)
-
-ch4_tukey <- TukeyHSD(ch4_aov)
-
-
-ch4 <- data_long |>
-  filter(variable == "CH4_DRY") |>
-  mutate(site_group = str_sub(site, 1, 3))   # HWC1, HWC2 -> HWC
-
-ch4_summary <- ch4 |>
-  group_by(site_group, site, DATE_TIME) |>
-  summarise(CH4_mean = mean(value, na.rm = TRUE), .groups = "drop")
-
-group_aov <- aov(CH4_mean ~ site_group, data = ch4_summary)
-summary(group_aov)
-TukeyHSD(group_aov)
-
-ch4 |>
+# Per site, coloured by collar
+raw_ch4 |>
   ggplot(aes(x = site_group, y = value)) +
   geom_boxplot(outlier.shape = NA) +
   geom_jitter(aes(colour = site), width = 0.15, alpha = 0.3, size = 0.8) +
-  labs(x = "Site group", y = "CH4 (dry)", colour = "Site") +
-  theme_classic(
-    base_size = 11,
-    base_family = "",
-    header_family = NULL,
-    base_line_size = 11/22,
-    base_rect_size = 11/22,
-    ink = "black",
-    paper = "white",
-    accent = "#3366FF"
-  )
+  labs(x = "Site", y = "CH4 (dry)", colour = "Collar") +
+  theme_classic(base_size = 11)
 
-
-ch4 <- data_long |>
-  filter(variable == "CH4_DRY") |>
-  mutate(site_group = str_sub(site, 1, 3),
-         date = factor(DATE_TIME))
-
-ch4 |>
+# Per date, coloured by site
+raw_ch4 |>
   ggplot(aes(x = date, y = value)) +
   geom_boxplot(outlier.shape = NA) +
   geom_jitter(aes(colour = site_group), width = 0.15, alpha = 0.3, size = 0.8) +
-  labs(x = "Date", y = "CH4 (dry)", colour = "Site group") +
-  theme_classic(
-    base_size = 11,
-    base_family = "",
-    header_family = NULL,
-    base_line_size = 11/22,
-    base_rect_size = 11/22,
-    ink = "black",
-    paper = "white",
-    accent = "#3366FF"
-  )
+  scale_colour_manual(values = site_colours) +
+  labs(x = "Date", y = "CH4 (dry)", colour = "Site") +
+  theme_classic(base_size = 11)
 
-ch4_summary <- ch4 |>
-  group_by(date, site_group, site) |>
+# --- Statistics ---
+
+# ANOVA on every raw data point
+# NB: pseudoreplication - each second is counted as an independent measurement,
+# so p-values are far too small. Shown for comparison only.
+raw_site_aov <- aov(value ~ site, data = raw_ch4)
+summary(raw_site_aov)
+TukeyHSD(raw_site_aov)
+
+# ANOVA on the mean per measurement (collar x date) - the correct unit
+raw_ch4_means <- raw_ch4 |>
+  group_by(site_group, site, date) |>
   summarise(CH4_mean = mean(value, na.rm = TRUE), .groups = "drop")
 
-date_aov <- aov(CH4_mean ~ date, data = ch4_summary)
+group_aov <- aov(CH4_mean ~ site_group, data = raw_ch4_means)
+summary(group_aov)
+TukeyHSD(group_aov)
+
+date_aov <- aov(CH4_mean ~ date, data = raw_ch4_means)
 summary(date_aov)
 TukeyHSD(date_aov)
+
+
+# ---- 7. TG20 logger data ----------------------------------------------------
+
+tg20_file   <- "TG20-01684-2026-10-01T000000.data"
+tg20_header <- readLines(tg20_file, n = 7)
+tg20_names  <- strsplit(tg20_header[6], "\t")[[1]]  # column names
+tg20_units  <- strsplit(tg20_header[7], "\t")[[1]]  # units
+
+tg20 <- read.table(tg20_file, skip = 7, sep = "\t", header = FALSE)
+stopifnot(ncol(tg20) == length(tg20_names))  # header and data must match
+names(tg20) <- tg20_names
+
+
+# ---- 8. Correlation: Bog-38 (MFD_g_1041749) vs. CH4 flux --------------------
+
+# Mean CH4 flux per site (outliers removed)
+mean_flux_ch4 <- summarise_by_site(ch4_no_out)
+
+# Relative abundance (use read.csv2 if the file was saved with write.csv2)
+mfd <- read.csv("MFD_g_1041749_D200_mean_rel_abund.csv",
+                row.names = 1, check.names = FALSE)
+
+# Mean and SD of abundance per site
+mfd_long <- tibble(
+  site_group = str_extract(colnames(mfd), "AB|HW|LW"),
+  abund      = as.numeric(mfd[1, ])
+) |>
+  filter(!is.na(site_group)) |>  # drop columns that don't belong to a site
+  group_by(site_group) |>
+  summarise(rel_abund = mean(abund), abund_sd = sd(abund), .groups = "drop")
+
+dat <- inner_join(mean_flux_ch4, mfd_long, by = "site_group")
+dat
+
+# Pearson correlation (NB: only n = 3 sites -> 1 degree of freedom)
+cor.test(dat$mean, dat$rel_abund, method = "pearson")
+
+# Weighted correlation (weight = 1 / SD^2 of the flux)
+w <- 1 / dat$sd^2
+cov.wt(as.data.frame(dat[, c("mean", "rel_abund")]),
+       wt = w / sum(w), cor = TRUE)$cor[1, 2]
+
+# Simulation: how robust is r once the uncertainty (SD) is taken into account?
+set.seed(1)
+r_sim <- replicate(10000,
+                   cor(rnorm(nrow(dat), dat$mean,      dat$sd),
+                       rnorm(nrow(dat), dat$rel_abund, dat$abund_sd)))
+
+quantile(r_sim, c(0.025, 0.5, 0.975))  # median r and 95 % interval
+mean(r_sim > 0)                         # share of simulations with positive r
+hist(r_sim, breaks = 50, main = "", xlab = "Pearson r (simulated)")
+
+# Linear regression for the figure
+fit   <- lm(mean ~ rel_abund, data = dat)
+r2    <- summary(fit)$r.squared
+p_val <- summary(fit)$coefficients[2, 4]
+lab   <- paste0("R² = ", round(r2, 3), "\np = ", signif(p_val, 3))
+
+p_bog38 <- ggplot(dat, aes(x = rel_abund, y = mean)) +
+  geom_smooth(method = "lm", formula = y ~ x, se = FALSE,
+              colour = "black", linewidth = 0.7) +
+  geom_errorbar(aes(ymin = mean - sd, ymax = mean + sd), width = 0) +
+  # horizontal error bars (geom_errorbarh() is deprecated in ggplot2 >= 4.0)
+  geom_errorbar(aes(xmin = rel_abund - abund_sd, xmax = rel_abund + abund_sd),
+                width = 0, orientation = "y") +
+  geom_point(aes(colour = site_group), size = 3, show.legend = FALSE) +
+  geom_text(aes(label = site_group), vjust = -1) +
+  annotate("text", x = -Inf, y = Inf, label = lab,
+           hjust = -0.1, vjust = 1.3, size = 4.5) +
+  scale_colour_manual(values = site_colours) +
+  labs(x = "Bog-38 relative abundance (%)",
+       y = expression(CH[4]~"flux (mean ± SD, nmol m"^-2~"s"^-1*")")) +
+  theme_all_you_can_peat()
+p_bog38
+save_plot(p_bog38, "Bog-38_ch4_flux_corr.png")
