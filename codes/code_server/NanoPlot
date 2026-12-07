@@ -1,1 +1,25 @@
+#!/usr/bin/bash -l
+#SBATCH --job-name=nanoplot_S000
+#SBATCH --output=%x_%j.out
+#SBATCH --error=%x_%j.err
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=64G
+#SBATCH --time=12:00:00
+#SBATCH --mail-type=ALL
+#SBATCH --mail-user=bio-26-BT-7-6@student.aau.dk
 
+eval "$(conda shell.bash hook)"
+conda activate nanoplot
+
+BAM=/raw_data/CMS/202610_peatland/2609_LP2_RWC1_S000.PBM41856.dorado1.4.0.bm5.2.0_sup.sim.mod4mC_5mC_6mA.bam
+OUTDIR=/projects/students/bio-26-BT-7-6/main/nanoplot_S000
+
+NAME=$(basename "$BAM" .bam)
+mkdir -p "$OUTDIR"
+
+echo "Starting $NAME at $(date)"
+NanoPlot --ubam "$BAM" \
+         --huge --loglength --N50 \
+         -t $SLURM_CPUS_PER_TASK \
+         -o "$OUTDIR/$NAME"
+echo "Finished $NAME at $(date)"
