@@ -8,9 +8,28 @@ library(ggtree)       # tree plotting + groupOTU
 library(ggtreeExtra)  # geom_fruit rings
 library(tidyverse)
 
+theme_all_you_can_peat <- function(base_size = 12) {
+  peat_colors <<- c(
+    "#4A6FA5", # slate blue
+    "#C47B8A", # dusty rose
+    "#7A9E7E", # sage green
+    "#B5A08A", # warm stone
+    "#5B9BAD", # soft teal
+    "#8A7FAD"  # muted lavender
+  )
+  theme_minimal(base_size = base_size) %+replace%
+    theme(
+      text         = element_text(family = "Times New Roman", color = "#2C2C2C"),
+      legend.title = element_text(size = base_size * 1.7),
+      legend.text  = element_text(size = base_size * 1.4)
+    )
+}
+scale_color_peat <- function(...) scale_color_manual(values = peat_colors, ...)
+scale_fill_peat  <- function(...) scale_fill_manual(values = peat_colors, ...)
+
 # ── 0. Settings: change sample_id to "H1400" for the other tree ───────────────
 sample_id    <- "S000"
-sample_names <- c(S000 = "D000", H1400 = "D1400")       # names shown in the figure
+sample_names <- c(S000 = "M000", H1400 = "M1400")       # names shown in the figure
 other_name   <- unname(sample_names[names(sample_names) != sample_id])
 
 # Folder with each sample's GTDB-Tk trees
@@ -71,6 +90,9 @@ tree_pruned <- keep.tip(tree_combined, meta$bin)
 
 bac_tips <- meta$bin[meta$domain == "Bacteria"]
 arc_tips <- meta$bin[meta$domain == "Archaea"]
+
+# Number of MAGs assigned to Archaea and Bacteria domains
+table(meta$domain)
 
 # Root between the domains (Archaea as outgroup)
 if (length(arc_tips) > 0) tree_pruned <- root(tree_pruned, outgroup = arc_tips, resolve.root = TRUE)
@@ -134,12 +156,19 @@ legend_order <- phylum_pct %>%
   pull(phylum_grouped)
 if ("Other" %in% phylum_pct$phylum_grouped) legend_order <- c(legend_order, "Other")
 
+
 # Legend labels, e.g. "Acidobacteriota (23.4%)"
-legend_labels <- phylum_pct %>%
-  mutate(label = sprintf("%s (%.1f%%)", phylum_grouped, pct)) %>%
-  pull(label, name = phylum_grouped)
+# One row per legend entry, in legend order
+lab_df <- phylum_pct[match(legend_order, phylum_pct$phylum_grouped), ]
 
+upright <- c("Other", "FCPU426")
 
+# Phylum names in italics, percentages upright, "Other" upright
+legend_labels <- parse(text = ifelse(
+  lab_df$phylum_grouped %in% upright,
+  sprintf('"%s (%.1f%%)"', lab_df$phylum_grouped, lab_df$pct),
+  sprintf('italic("%s")~"(%.1f%%)"', lab_df$phylum_grouped, lab_df$pct)
+))
 
 p <- p +
   scale_color_manual(values = c(domain_colors, "0" = "grey40"),
@@ -147,7 +176,7 @@ p <- p +
   geom_fruit(geom = geom_tile, mapping = aes(fill = phylum_grouped),
              colour = NA, width = 0.15, offset = 0.05) +
   scale_fill_manual(values = phylum_colors, limits = legend_order,
-                    breaks = legend_order, labels = legend_labels[legend_order],
+                    breaks = legend_order, labels = legend_labels,
                     name = "Phylum") +
   geom_tippoint(aes(shape = shared_label), colour = "red", size = 1, na.rm = TRUE) +
   scale_shape_manual(values = 16, name = NULL, na.translate = FALSE) +
@@ -162,6 +191,8 @@ p <- p +
         axis.ticks      = element_blank())
   
 
+
 # ── 8. Save ────────────────────────────────────────────────────────────────────
 ggsave(paste0("genome_tree_", sample_names[sample_id], "_dereplicated.png"),
        p, width = 14, height = 7, dpi = 300)
+
