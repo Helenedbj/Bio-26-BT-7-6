@@ -341,6 +341,28 @@ anosim(otu_table, metadata$SampleType, distance = "bray")
 nrow(otu_table)
 
 dn_filtered_SPAG <- amp_subset_samples(dn_filtered, !SampleType %in% c("D200", "D000"))
+# Names (without prefix) matching this stay upright – add your own with |
+upright_pattern <- "^MFD|^WPS|^RCP|^Rice|^Remaining taxa"
+
+# Rank prefixes like "p:", "f:", "g:" (also handles "p__" style)
+prefix_re <- "^([a-z]{1,2}(:|__)\\s*)"
+
+italic_tax_labels <- function(x) {
+  parse(text = vapply(strsplit(x, "; ", fixed = TRUE), function(parts) {
+    has_pre <- grepl(prefix_re, parts)
+    prefix  <- ifelse(has_pre, sub(paste0(prefix_re, ".*"), "\\1", parts), "")
+    name    <- sub(prefix_re, "", parts)
+    
+    name_txt <- ifelse(grepl(upright_pattern, name),
+                       sprintf('"%s"', name),          # upright
+                       sprintf('italic("%s")', name))  # italic
+    styled <- ifelse(prefix == "", name_txt,
+                     sprintf('"%s"*%s', prefix, name_txt))
+    
+    paste(styled, collapse = '*"; "*')
+  }, character(1)))
+}
+
 p_genus <- amp_heatmap(data = dn_filtered_SPAG,
                        normalise = FALSE,
                        tax_aggregate = "Genus",
@@ -348,8 +370,12 @@ p_genus <- amp_heatmap(data = dn_filtered_SPAG,
                        group_by = "SampleType",
                        facet_by = "SampleSite",
                        tax_show = 30,
-                       showRemainingTaxa = TRUE) + theme_all_you_can_peat() +
-  theme(strip.text = element_text(size = 14))
+                       showRemainingTaxa = TRUE) +
+  scale_y_discrete(labels = italic_tax_labels) +
+  theme_all_you_can_peat() +
+  theme(strip.text  = element_text(size = 14),
+        axis.text.x = element_text(face = "italic"))
+
 
 
 p_genus_noSPAG <- amp_heatmap(data = dn_filtered_noSPAG,
@@ -359,11 +385,12 @@ p_genus_noSPAG <- amp_heatmap(data = dn_filtered_noSPAG,
                               group_by = "SampleType",
                               facet_by = "SampleSite",
                               tax_show = 30,
-                              showRemainingTaxa = TRUE) + theme_all_you_can_peat()+
+                              showRemainingTaxa = TRUE) +
+  scale_y_discrete(labels = italic_tax_labels) +
+  theme_all_you_can_peat()+
   theme(strip.text = element_text(size = 14))
+p_genus_noSPAG
 
-
-(p_genus_noSPAG + p_genus) + plot_layout(guides = "collect")
 
 
 ggsave(filename = "heatmap_genus_30_spag.png",
