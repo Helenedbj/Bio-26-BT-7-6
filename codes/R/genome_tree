@@ -8,25 +8,6 @@ library(ggtree)       # tree plotting + groupOTU
 library(ggtreeExtra)  # geom_fruit rings
 library(tidyverse)
 
-theme_all_you_can_peat <- function(base_size = 12) {
-  peat_colors <<- c(
-    "#4A6FA5", # slate blue
-    "#C47B8A", # dusty rose
-    "#7A9E7E", # sage green
-    "#B5A08A", # warm stone
-    "#5B9BAD", # soft teal
-    "#8A7FAD"  # muted lavender
-  )
-  theme_minimal(base_size = base_size) %+replace%
-    theme(
-      text         = element_text(family = "Times New Roman", color = "#2C2C2C"),
-      legend.title = element_text(size = base_size * 1.7),
-      legend.text  = element_text(size = base_size * 1.4)
-    )
-}
-scale_color_peat <- function(...) scale_color_manual(values = peat_colors, ...)
-scale_fill_peat  <- function(...) scale_fill_manual(values = peat_colors, ...)
-
 # ── 0. Settings: change sample_id to "H1400" for the other tree ───────────────
 sample_id    <- "S000"
 sample_names <- c(S000 = "M000", H1400 = "M1400")       # names shown in the figure
