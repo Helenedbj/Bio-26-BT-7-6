@@ -1,7 +1,28 @@
-library(tidyverse)
-library(patchwork)
+#  Relative abundance of methanogens and methanotrophs among the MAGs
+#  ---------------------------------------------------------------------------
+#  Workflow:
+#    0. Setup (packages, plot theme)
+#    1. Settings and file paths
+#    2. Helper functions (reading and cleaning files)
+#    3. Combine mmlong2 bins (abundance, taxonomy) with DRAM marker genes
+#    4. Merge redundant bins with dRep clusters
+#    5. Summary: relative abundance per group and sample
+#    6. Plots
+#    7. Save
+#
+#  Each MAG is classified as Methanogen (mcr genes), Methanotroph (pmo/mmo genes) or Other,
+#  and the relative abundance (r_abund from mmlong2) is summed per group and sample.
+#
+#  Output: barchart_methane.png
 
-# ---- Input -------------------------------------------------------------------
+# ---- 0. Setup ----------------------------------------------------------------
+
+library(tidyverse)  # data wrangling + ggplot2
+library(patchwork)  # combine several ggplots into one figure
+
+# ---- 1. Settings and file paths ----------------------------------------------
+
+# Per sample: the mmlong2 bins table (abundance + taxonomy) and the DRAM marker gene table
 samples <- list(
   S000 = list(
     bins        = "/home/student.aau.dk/ha15ip/peatland_LP5/mmlong_v1.2.1/LP5_ABC1_S000_mmlongv121/results/LP5_ABC1_S000_mmlongv121_bins.tsv",
@@ -12,106 +33,134 @@ samples <- list(
     dram_output = "/home/student.aau.dk/ha15ip/peatland_LP5_analysis/methane_markers_H1400_manual.tsv"
   )
 )
+
+# Sample names shown in the plot
 sample_names <- c("S000" = "D000", "H1400" = "D1400")
+
+# dRep cluster table, used to merge redundant bins (section 4)
+cdb_file <- "/projects/students/bio-26-BT-7-6/main/dRep/results/data_tables/Cdb.csv"
 
 # Marker genes per group (add "mxaF", "xoxF" to methanotroph if you want methylotrophs)
 marker_genes <- list(
-  methanogen   = c("mcrA", "mcrB", "mcrG"),
-  methanotroph = c("pmoA", "pmoB", "pmoC", "mmoX", "mmoY", "mmoZ")
+  methanogen   = c("mcrA", "mcrB", "mcrG"),                         # methyl-coenzyme M reductase
+  methanotroph = c("pmoA", "pmoB", "pmoC", "mmoX", "mmoY", "mmoZ")  # particulate / soluble methane monooxygenase
 )
 
-# FALSE: bars = 100 % of reads, rest shown as "Unbinned"
+# FALSE: bars = 100 % of reads, the rest shown as "Unbinned" (assumes r_abund is in % of all reads)
 # TRUE:  bars = 100 % of the binned community
 normalise_to_binned <- TRUE
 
-# ---- Helpers -----------------------------------------------------------------
+# Bar colours per group
+group_cols <- c(Methanogen = "#c5bddb", Methanotroph = "#93d09c",
+                Other = "grey70", Unbinned = "grey90")
+
+
+# ---- 2. Helper functions -----------------------------------------------------
+
+# Cleans a bin name so names from mmlong2, DRAM and dRep match:
+# removes stray quotes/line endings, the folder path and the file extension, and keeps only the "bin.x.y" part
 clean_bin <- function(x) {
-  x <- as.character(x) |> str_remove_all("[\r\n\"'\ufeff]") |> str_trim()
+  x <- as.character(x) |> str_remove_all("[\r\n\"'﻿]") |> str_trim()
   x <- str_remove(basename(x), "\\.(fa|fasta|fna)(\\.gz)?$")
   coalesce(str_extract(x, "(?<=\\.)bin\\..*$"), x)
 }
 
-# Counts (0/1/2...) or yes/no/TRUE -> TRUE/FALSE
+# Turns counts (0/1/2...) or yes/no/TRUE into TRUE/FALSE (gene present or not)
 is_present <- function(x) {
   x   <- str_to_lower(str_trim(as.character(x)))
   num <- suppressWarnings(as.numeric(x))
   ifelse(!is.na(num), num > 0, x %in% c("yes", "y", "true", "t", "present", "+", "x"))
 }
 
-# Reads tab-separated files, and falls back to whitespace-separated if needed
+# Reads tab-separated files, and falls back to whitespace-separated if needed (the marker tables were made by hand)
 read_any <- function(path) {
   df <- read_tsv(path, col_types = cols(.default = "c"), trim_ws = TRUE)
   if (ncol(df) == 1) df <- read_table(path, col_types = cols(.default = "c"))
-  names(df) <- names(df) |> str_remove_all("[\ufeff\r\"]") |> str_trim()
+  names(df) <- names(df) |> str_remove_all("[﻿\r\"]") |> str_trim()
   df
 }
 
+# mmlong2 bins table: bin name, GTDB taxonomy and relative abundance
 read_bins <- function(path) {
-  read_any(path) %>%
+  read_any(path) |>
     transmute(bin = clean_bin(bin), gtdb_tax, r_abund = as.numeric(r_abund))
 }
 
+# DRAM marker table: one row per bin with TRUE/FALSE for methanogen and methanotroph
 read_dram <- function(path) {
   df <- read_any(path)
+
   # Use whichever column actually contains bin names
   bin_col <- names(df)[map_lgl(df, ~ any(str_detect(.x, "bin\\.[0-9]"), na.rm = TRUE))][1]
   if (is.na(bin_col)) stop("No column with bin names found in ", path)
-  
+
+  # Warn if some of the marker genes have no column in the table
   missing_genes <- setdiff(unname(unlist(marker_genes)), names(df))
   if (length(missing_genes) > 0)
     warning(basename(path), ": marker columns not found: ", paste(missing_genes, collapse = ", "))
-  
-  df %>%
+
+  # A bin is a methanogen/methanotroph if it has at least one of that group's marker genes
+  df |>
     mutate(bin = clean_bin(.data[[bin_col]]),
-           across(any_of(unname(unlist(marker_genes))), is_present)) %>%
-    filter(!is.na(bin)) %>%
+           across(any_of(unname(unlist(marker_genes))), is_present)) |>
+    filter(!is.na(bin)) |>
     mutate(
       methanogen   = if_any(any_of(marker_genes$methanogen),   \(x) x %in% TRUE),
       methanotroph = if_any(any_of(marker_genes$methanotroph), \(x) x %in% TRUE)
-    ) %>%
-    distinct(bin, .keep_all = TRUE) %>%
+    ) |>
+    distinct(bin, .keep_all = TRUE) |>
     select(bin, methanogen, methanotroph)
 }
 
-# ---- Combine -----------------------------------------------------------------
+
+# ---- 3. Combine mmlong2 bins with DRAM marker genes --------------------------
+
+# One row per bin in each sample, with its abundance, taxonomy and group
 abund <- imap_dfr(samples, function(s, id) {
   bins <- read_bins(s$bins)
   dram <- read_dram(s$dram_output)
-  
+
+  # Check how many DRAM bins could be matched to the mmlong2 bins (and list the ones that couldn't)
   matched <- intersect(dram$bin, bins$bin)
   message(id, ": ", length(matched), " of ", nrow(dram), " DRAM bins matched to mmlong2 bins")
   unmatched <- setdiff(dram$bin, bins$bin)
   if (length(unmatched) > 0)
     message("  not matched: ", paste(encodeString(unmatched, quote = '"'), collapse = ", "))
-  
-  bins %>%
-    left_join(dram, by = "bin") %>%
+
+  # Bins with both marker types count as Methanogen
+  bins |>
+    left_join(dram, by = "bin") |>
     mutate(
-      sample = sample_names[[id]],
+      sample    = sample_names[[id]],
       sample_id = id,
-      group  = case_when(methanogen   %in% TRUE ~ "Methanogen",
-                         methanotroph %in% TRUE ~ "Methanotroph",
-                         TRUE                   ~ "Other")
+      group     = case_when(methanogen   %in% TRUE ~ "Methanogen",
+                            methanotroph %in% TRUE ~ "Methanotroph",
+                            TRUE                   ~ "Other")
     )
 })
 
-cdb <- read_csv("/projects/students/bio-26-BT-7-6/main/dRep/results/data_tables/Cdb.csv", show_col_types = FALSE) %>%
-  filter(str_detect(genome, "LP5_ABC1_")) %>%              # only the run the bins.tsv files come from
+
+# ---- 4. Merge redundant bins with dRep clusters ------------------------------
+
+# Species cluster (95% ANI) of each bin, from the same mmlong2 run as the bins tables
+cdb <- read_csv(cdb_file, show_col_types = FALSE) |>
+  filter(str_detect(genome, "LP5_ABC1_")) |>
   transmute(sample_id = str_extract(genome, paste(names(samples), collapse = "|")),
             bin       = clean_bin(str_remove(genome, "\\.(fa|fasta|fna)$")),
             cluster   = secondary_cluster)
 
-
-
 # Check: how many bins per sample were found in the dRep table
-n_in_drep <- abund %>% semi_join(cdb, by = c("sample_id", "bin")) %>% count(sample_id, name = "bins_in_dRep")
-print(abund %>% count(sample_id, name = "bins_total") %>% left_join(n_in_drep, by = "sample_id"))
+n_in_drep <- abund |>
+  semi_join(cdb, by = c("sample_id", "bin")) |>
+  count(sample_id, name = "bins_in_dRep")
+print(abund |> count(sample_id, name = "bins_total") |> left_join(n_in_drep, by = "sample_id"))
 
-# Merge redundant bins into their cluster within each sample (abundance is summed, nothing lost)
-abund_derep <- abund %>%
-  left_join(cdb, by = c("sample_id", "bin")) %>%
-  mutate(cluster = coalesce(cluster, paste(sample_id, bin))) %>%   # bins dRep skipped keep their own
-  group_by(sample, cluster) %>%
+# Merge redundant bins into their cluster within each sample (abundance is summed, nothing lost).
+# Bins that dRep skipped (e.g. low quality) keep their own "cluster".
+abund_derep <- abund |>
+  left_join(cdb, by = c("sample_id", "bin")) |>
+  mutate(cluster = coalesce(cluster, paste(sample_id, bin))) |>
+  group_by(sample, cluster) |>
   summarise(r_abund  = sum(r_abund, na.rm = TRUE),
             group    = case_when(any(group == "Methanogen")   ~ "Methanogen",
                                  any(group == "Methanotroph") ~ "Methanotroph",
@@ -122,35 +171,45 @@ abund_derep <- abund %>%
             .groups  = "drop")
 
 # Methane-cycling clusters with their abundance and which bins they contain
-print(abund_derep %>% filter(group != "Other") %>%
-        select(sample, cluster, group, r_abund, n_bins, bins, gtdb_tax) %>%
-        arrange(sample, group), n = Inf, width = Inf)
+print(abund_derep |>
+        filter(group != "Other") |>
+        select(sample, cluster, group, r_abund, n_bins, bins, gtdb_tax) |>
+        arrange(sample, group),
+      n = Inf, width = Inf)
 
-summary_df <- abund_derep %>%
-  group_by(sample, group) %>%
-  summarise(r_abund = sum(r_abund, na.rm = TRUE), .groups = "drop") %>%
+
+# ---- 5. Summary: relative abundance per group and sample ---------------------
+
+# Total abundance per group and sample (groups with no bins get 0)
+summary_df <- abund_derep |>
+  group_by(sample, group) |>
+  summarise(r_abund = sum(r_abund, na.rm = TRUE), .groups = "drop") |>
   complete(sample, group = c("Methanogen", "Methanotroph", "Other"), fill = list(r_abund = 0))
 
+# Scale to 100 % of the binned community, or add "Unbinned" up to 100 % of all reads
 if (normalise_to_binned) {
-  summary_df <- summary_df %>%
-    group_by(sample) %>% mutate(r_abund = 100 * r_abund / sum(r_abund)) %>% ungroup()
+  summary_df <- summary_df |>
+    group_by(sample) |>
+    mutate(r_abund = 100 * r_abund / sum(r_abund)) |>
+    ungroup()
 } else {
-  summary_df <- summary_df %>%
-    group_by(sample) %>%
-    group_modify(~ add_row(.x, group = "Unbinned", r_abund = 100 - sum(.x$r_abund))) %>%
+  summary_df <- summary_df |>
+    group_by(sample) |>
+    group_modify(~ add_row(.x, group = "Unbinned", r_abund = 100 - sum(.x$r_abund))) |>
     ungroup()
 }
 
-summary_df <- summary_df %>%
+# Fixed order of the groups in the bars and legend
+summary_df <- summary_df |>
   mutate(group = factor(group, levels = c("Methanogen", "Methanotroph", "Other", "Unbinned")))
 
-print(summary_df %>% pivot_wider(names_from = group, values_from = r_abund))
-
-# ---- Plots -------------------------------------------------------------------
-group_cols <- c(Methanogen = "#c5bddb", Methanotroph = "#93d09c",
-                Other = "grey70", Unbinned = "grey90")
+# Numbers behind the plot (one column per group)
+print(summary_df |> pivot_wider(names_from = group, values_from = r_abund))
 
 
+# ---- 6. Plots ----------------------------------------------------------------
+
+# a: all groups (stacked to 100 %)
 p_all <- ggplot(summary_df, aes(sample, r_abund, fill = group)) +
   geom_col(width = 0.6, colour = "black", linewidth = 0.2) +
   scale_fill_manual(values = group_cols) +
@@ -158,26 +217,24 @@ p_all <- ggplot(summary_df, aes(sample, r_abund, fill = group)) +
   ggtitle("a") +
   theme_all_you_can_peat()
 
-# Methane cyclers only, since they are usually a small fraction
-p_zoom <- summary_df %>%
-  filter(group %in% c("Methanogen", "Methanotroph")) %>%
+# b: methane cyclers only, since they are usually a small fraction
+p_zoom <- summary_df |>
+  filter(group %in% c("Methanogen", "Methanotroph")) |>
   ggplot(aes(sample, r_abund, fill = group)) +
   geom_col(width = 0.6, colour = "black", linewidth = 0.2) +
   scale_fill_manual(values = group_cols) +
   labs(x = NULL, y = NULL, fill = NULL) +
-  theme_all_you_can_peat() +
   ggtitle("b") +
+  theme_all_you_can_peat() +
   theme(legend.position = "none")
 
+# Side by side with a shared legend
 p_combined <- p_all + p_zoom +
   plot_layout(guides = "collect")
 
 p_combined
 
-ggsave(filename = "barchart_methane.png",
-       plot = last_plot(),
-       device = "png",
-       dpi = 300,
-       width = 15,
-       height = 6)
 
+# ---- 7. Save -----------------------------------------------------------------
+
+ggsave("barchart_methane.png", plot = p_combined, dpi = 300, width = 15, height = 6)
