@@ -35,7 +35,7 @@ samples <- list(
 )
 
 # Sample names shown in the plot
-sample_names <- c("S000" = "D000", "H1400" = "D1400")
+sample_names <- c("S000" = "M000", "H1400" = "M1400")
 
 # dRep cluster table, used to merge redundant bins (section 4)
 cdb_file <- "/projects/students/bio-26-BT-7-6/main/dRep/results/data_tables/Cdb.csv"
