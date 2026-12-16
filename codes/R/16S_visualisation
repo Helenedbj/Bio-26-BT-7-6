@@ -33,8 +33,8 @@ d_og <- amp_load(
 )
 
 # Rename sample types to more descriptive / consistent labels
-d_og$metadata$SampleType[d_og$metadata$SampleType == "S000"]  <- "D000"
-d_og$metadata$SampleType[d_og$metadata$SampleType == "H1400"] <- "D1400"
+d_og$metadata$SampleType[d_og$metadata$SampleType == "S000"]  <- "A000"
+d_og$metadata$SampleType[d_og$metadata$SampleType == "D200"] <- "A200"
 d_og$metadata$SampleType[d_og$metadata$SampleType == "SPAG"]  <- "Sphagnum"
 
 # Convert the sampling date from text (dd/mm/yyyy) to a proper Date
@@ -236,7 +236,7 @@ sampletype_kw %>%
   mutate(across(c(p.value, p.adj.BH), ~ signif(.x, 3))) %>%
   knitr::kable(caption = "Kruskal-Wallis: AB vs HW vs LW within each SampleType")
 
-# Sample types (D000 vs D200 vs Sphagnum) compared within each site
+# Sample types (A000 vs A200 vs Sphagnum) compared within each site
 samplesite_kw <- alpha_df_long %>%
   group_by(SampleSite, index) %>%
   nest() %>%
@@ -250,7 +250,7 @@ samplesite_kw <- alpha_df_long %>%
 
 samplesite_kw %>%
   mutate(across(c(p.value, p.adj.BH), ~ signif(.x, 3))) %>%
-  knitr::kable(caption = "Kruskal-Wallis: D000 vs D200 vs Sphagnum within each SampleSite")
+  knitr::kable(caption = "Kruskal-Wallis: A000 vs A200 vs Sphagnum within each SampleSite")
 
 
 # ---- 5. Beta diversity -------------------------------------------------------
