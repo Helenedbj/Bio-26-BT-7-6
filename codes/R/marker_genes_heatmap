@@ -80,7 +80,7 @@ TAX_COL <- "gtdb_tax"        # GTDB string column (script lists columns if wrong
 TAX_LEVEL   <- "genus"   # domain, phylum, class, order, family, genus or species
 AGGREGATE   <- "taxon"   # "taxon" (sum MAGs per taxon) or "genome" (one row per MAG)
 # Sample names shown in the plot (left: name used above, right: label)
-SAMPLE_LABELS <- c("S000" = "D000", "H1400" = "D1400")
+SAMPLE_LABELS <- c("S000" = "M000", "H1400" = "M1400")
 LEVEL_PREFIX  <- TRUE    # show taxonomic level before names, e.g. "g: Nitrospira"
 DROP_EMPTY_ROWS <- TRUE  # drop rows with no reads in any sample (only 0 and/or n.r.)
 LOG_SCALE   <- TRUE
