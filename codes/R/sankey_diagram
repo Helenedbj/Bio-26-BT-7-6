@@ -228,7 +228,7 @@ novel_tbl <- df %>%
   left_join(members, by = "secondary_cluster") %>%
   mutate(
     sample       = display_sample(sample),
-    occurrence   = recode(occurrence, "Only S000" = "Only D000", "Only H1400" = "Only D1400"),
+    occurrence   = recode(occurrence, "Only S000" = "Only M000", "Only H1400" = "Only M1400"),
     bin_set      = str_extract(genome, "bins_[12]"),
     original_bin = original_name(genome),
     # Lowest rank that does have a name, e.g. "c__Bryobacteria"
