@@ -1,91 +1,139 @@
-# Genome tree per sample, pruned to one MAG per species (95% ANI cluster),
-# with a red dot for species that were also recovered in the other sample.
+#  Genome tree of MAGs – one tree per sample
+#  ---------------------------------------------------------------------------
+#  Workflow:
+#    0. Setup (packages, plot theme)
+#    1. Settings and file paths
+#    2. Load GTDB-Tk trees
+#    3. Load MAG metadata (taxonomy) for both samples
+#    4. Dereplication: one MAG per species cluster (dRep, 95% ANI)
+#    5. Prune and root the tree
+#    6. Top 20 phyla and phylum colours
+#    7. Plot the tree
+#    8. Save
+#
+#  The tree is pruned to one MAG per species, and a red dot marks species that were also recovered in the other sample.
+#  Run the script once per sample: change sample_id in section 1 to "H1400" for the other tree.
+
+# ---- 0. Setup ----------------------------------------------------------------
+
+# Install ggtree and ggtreeExtra from Bioconductor (only needed the first time)
 #install.packages("BiocManager")
 #BiocManager::install("ggtree")
 #BiocManager::install("ggtreeExtra")
-library(ape)          # read.tree, bind.tree, keep.tip, root
-library(ggtree)       # tree plotting + groupOTU
-library(ggtreeExtra)  # geom_fruit rings
-library(tidyverse)
 
-# ── 0. Settings: change sample_id to "H1400" for the other tree ───────────────
+library(ape)          # read, combine, prune and root trees (read.tree, bind.tree, keep.tip, root)
+library(ggtree)       # tree plotting + groupOTU for colouring branches
+library(ggtreeExtra)  # geom_fruit: rings of data around the tree
+library(tidyverse)    # data wrangling + ggplot2
+
+
+# ---- 1. Settings and file paths ----------------------------------------------
+
+# Which sample to plot: "S000" or "H1400"
 sample_id    <- "S000"
-sample_names <- c(S000 = "M000", H1400 = "M1400")       # names shown in the figure
+
+# Names shown in the figure for each sample, and the name of the other sample (used in the legend)
+sample_names <- c(S000 = "M000", H1400 = "M1400")
 other_name   <- unname(sample_names[names(sample_names) != sample_id])
 
 # Folder with each sample's GTDB-Tk trees
-tree_dirs  <- c(S000 = "/projects/students/bio-26-BT-7-6/main/long_read_results/S000/classify", H1400 = "/projects/students/bio-26-BT-7-6/main/long_read_results/H1400/classify")
-# Each sample's mmlong2 bins table (needed for both, so phylum colours match)
+tree_dirs  <- c(S000  = "/projects/students/bio-26-BT-7-6/main/long_read_results/S000/classify",
+                H1400 = "/projects/students/bio-26-BT-7-6/main/long_read_results/H1400/classify")
+
+# Each sample's mmlong2 bins table (both are needed so phylum colours match between the two trees)
 meta_files <- c(S000  = "/projects/students/bio-26-BT-7-6/main/long_read_results/S000/LP5_ABC1_S000_mmlongv121_bins.tsv",
                 H1400 = "/projects/students/bio-26-BT-7-6/main/long_read_results/H1400/LP5_ABC1_H1400_mmlongv121_bins.tsv")
+
+# Folder with the dRep output tables (Cdb.csv and Sdb.csv)
 drep_dir   <- "/projects/students/bio-26-BT-7-6/main/dRep/results/data_tables"
 
-# ── 1. Load trees ──────────────────────────────────────────────────────────────
+
+# ---- 2. Load GTDB-Tk trees ---------------------------------------------------
+
+# GTDB-Tk places bacteria and archaea in two separate trees; bind.tree() joins them into one tree.
 tree_combined <- bind.tree(
   read.tree(file.path(tree_dirs[sample_id], "gtdbtk.backbone.bac120.classify.tree")),
   read.tree(file.path(tree_dirs[sample_id], "gtdbtk.ar53.classify.tree"))
 )
 
-# ── 2. Metadata for both samples ───────────────────────────────────────────────
+
+# ---- 3. Load MAG metadata for both samples -----------------------------------
+
+# Splits the GTDB taxonomy string ("d__Bacteria;p__...;...") into one column per rank and removes the "d__", "p__" etc. prefixes.
 read_meta <- function(f) {
   read_tsv(f, show_col_types = FALSE) %>%
     separate(gtdb_tax, into = c("domain", "phylum", "class", "order", "family", "genus", "species"),
              sep = ";", fill = "right") %>%
     mutate(across(domain:species, ~ str_remove(.x, "^[a-z]__")))
 }
+
+# A list with one metadata table per sample (meta_all$S000, meta_all$H1400)
 meta_all <- map(meta_files, read_meta)
 
 
-# ── 3. One MAG per species cluster per sample (highest dRep score) ────────────
+# ---- 4. Dereplication: one MAG per species cluster ---------------------------
+
+# Cdb = which species cluster (95% ANI) each genome belongs to; Sdb = dRep quality score of each genome
 cdb <- read_csv(file.path(drep_dir, "Cdb.csv"), show_col_types = FALSE)
 sdb <- read_csv(file.path(drep_dir, "Sdb.csv"), show_col_types = FALSE)
 
+# Combine cluster and score, and extract the sample name and bin name from the genome file name
 clusters <- cdb %>%
   select(genome, secondary_cluster) %>%
   left_join(sdb, by = "genome") %>%
   mutate(sample = str_extract(genome, "^[^_]+"),
          bin    = genome %>% str_remove("^[^_]+_bins_[12]_") %>% str_remove("\\.fa$"))
 
+# Species clusters found in both samples
 shared_clusters <- clusters %>%
   group_by(secondary_cluster) %>%
   summarise(n_samples = n_distinct(sample)) %>%
   filter(n_samples == 2) %>%
   pull(secondary_cluster)
 
+# Keep the best MAG (highest dRep score) per species cluster in each sample, and flag whether the species is shared
 keep_all <- clusters %>%
   group_by(sample, secondary_cluster) %>%
   slice_max(score, n = 1, with_ties = FALSE) %>%
   ungroup() %>%
   mutate(shared = secondary_cluster %in% shared_clusters)
 
-# ── 4. Prune the tree to this sample's dereplicated MAGs ──────────────────────
+
+# ---- 5. Prune and root the tree ----------------------------------------------
+
+# Metadata for this sample's dereplicated MAGs only, with a legend label for the shared species
 meta <- meta_all[[sample_id]] %>%
   inner_join(filter(keep_all, sample == sample_id) %>% select(bin, shared), by = "bin") %>%
   mutate(shared_label = if_else(shared, paste("Also in", other_name), NA_character_))
 
+# Check for MAGs that are missing from the tree (e.g. not placed by GTDB-Tk)
 not_in_tree <- setdiff(meta$bin, tree_combined$tip.label)
 if (length(not_in_tree) > 0) message(length(not_in_tree), " MAGs not found in the tree, e.g. ", not_in_tree[1])
 
+# Remove all reference genomes and non-dereplicated MAGs from the tree
 meta        <- filter(meta, bin %in% tree_combined$tip.label)
 tree_pruned <- keep.tip(tree_combined, meta$bin)
 
 bac_tips <- meta$bin[meta$domain == "Bacteria"]
 arc_tips <- meta$bin[meta$domain == "Archaea"]
 
-# Number of MAGs assigned to Archaea and Bacteria domains
+# Number of MAGs assigned to Archaea and Bacteria
 table(meta$domain)
 
-# Root between the domains (Archaea as outgroup)
+# Root between the domains, with Archaea as the outgroup
 if (length(arc_tips) > 0) tree_pruned <- root(tree_pruned, outgroup = arc_tips, resolve.root = TRUE)
 
 cat("Tips in tree:", Ntip(tree_pruned), "| shared with", other_name, ":", sum(meta$shared), "\n")
 
-# Colour branches by domain (replaces the phangorn loop)
+# Group the branches by domain so they can be coloured (empty domains are skipped)
 domain_groups <- list(Bacteria = bac_tips, Archaea = arc_tips)
 tree_grouped  <- groupOTU(tree_pruned, domain_groups[lengths(domain_groups) > 0],
                           group_name = "domain_final")
 
-# ── 5. Top 20 phyla per sample ────────────────────────────────────────────────
+
+# ---- 6. Top 20 phyla and phylum colours --------------------------------------
+
+# The 20 most common phyla among the dereplicated MAGs, for each sample
 top_by_sample <- imap(meta_all, ~ .x %>%
                         mutate(sample = .y) %>%
                         semi_join(keep_all, by = c("sample", "bin")) %>%
@@ -94,9 +142,10 @@ top_by_sample <- imap(meta_all, ~ .x %>%
                         slice_head(n = 20) %>%
                         pull(phylum))
 
-top20_phyla <- top_by_sample[[sample_id]]            # legend for this tree
-# Colour order: phyla ranked by their average % across both samples,
-# so the palette runs roughly in legend order for both trees
+# The legend of this tree shows this sample's top 20 phyla
+top20_phyla <- top_by_sample[[sample_id]]
+
+# Colour order: phyla ranked by their average % across both samples, so the palette runs roughly in legend order in both trees
 all_top <- imap_dfr(meta_all, ~ .x %>%
                       mutate(sample = .y) %>%
                       semi_join(keep_all, by = c("sample", "bin")) %>%
@@ -107,21 +156,26 @@ all_top <- imap_dfr(meta_all, ~ .x %>%
   ungroup() %>%
   filter(phylum %in% unlist(top_by_sample)) %>%
   group_by(phylum) %>%
-  summarise(mean_pct = sum(pct) / 2) %>%       # absent in a sample counts as 0
+  summarise(mean_pct = sum(pct) / 2) %>%       # a phylum absent from one sample counts as 0 there
   arrange(desc(mean_pct)) %>%
   pull(phylum)
 
+# Phyla outside this sample's top 20 are grouped as "Other"
 meta <- meta %>% mutate(phylum_grouped = if_else(phylum %in% top20_phyla, phylum, "Other"))
 
-# ── 6. Colours: one fixed colour per phylum, the same in both trees ───────────
+# Domain colours for the branches
 domain_colors <- c("Bacteria" = "darkorange", "Archaea" = "forestgreen")
 
+# One fixed colour per phylum, the same in both trees (the Paired palette stretched to the number of phyla)
 paired <- c("#A6CEE3", "#1F78B4", "#B2DF8A", "#33A02C", "#FB9A99", "#E31A1C",
             "#FDBF6F", "#FF7F00", "#CAB2D6", "#6A3D9A", "#FFFF99", "#B15928")
 phylum_colors <- setNames(colorRampPalette(paired)(length(all_top)), all_top)
 phylum_colors["Other"] <- "grey70"
 
-# ── 7. Plot ────────────────────────────────────────────────────────────────────
+
+# ---- 7. Plot the tree --------------------------------------------------------
+
+# Half-circle tree with branches coloured by domain; %<+% attaches the metadata to the tips
 p <- ggtree(tree_grouped, aes(color = domain_final),
             layout = "circular", open.angle = 180, size = 0.3) %<+% meta
 
@@ -130,21 +184,20 @@ phylum_pct <- meta %>%
   count(phylum_grouped) %>%
   mutate(pct = 100 * n / sum(n))
 
-# Legend order: highest % to lowest, "Other" always last
+# Legend order: highest % to lowest, with "Other" always last
 legend_order <- phylum_pct %>%
   filter(phylum_grouped != "Other") %>%
   arrange(desc(pct)) %>%
   pull(phylum_grouped)
 if ("Other" %in% phylum_pct$phylum_grouped) legend_order <- c(legend_order, "Other")
 
-
-# Legend labels, e.g. "Acidobacteriota (23.4%)"
 # One row per legend entry, in legend order
 lab_df <- phylum_pct[match(legend_order, phylum_pct$phylum_grouped), ]
 
+# Names that stay upright in the legend (not real phylum names) – add more here
 upright <- c("Other", "FCPU426")
 
-# Phylum names in italics, percentages upright, "Other" upright
+# Legend labels, e.g. "Acidobacteriota (23.4%)": phylum names in italics, percentages upright
 legend_labels <- parse(text = ifelse(
   lab_df$phylum_grouped %in% upright,
   sprintf('"%s (%.1f%%)"', lab_df$phylum_grouped, lab_df$pct),
@@ -152,15 +205,19 @@ legend_labels <- parse(text = ifelse(
 ))
 
 p <- p +
+  # Branch colours by domain ("0" = branches not assigned to a domain group)
   scale_color_manual(values = c(domain_colors, "0" = "grey40"),
                      breaks = names(domain_colors), name = "Domain") +
+  # Outer ring: phylum of each MAG
   geom_fruit(geom = geom_tile, mapping = aes(fill = phylum_grouped),
              colour = NA, width = 0.15, offset = 0.05) +
   scale_fill_manual(values = phylum_colors, limits = legend_order,
                     breaks = legend_order, labels = legend_labels,
                     name = "Phylum") +
+  # Red dots on the tips of species that were also recovered in the other sample
   geom_tippoint(aes(shape = shared_label), colour = "red", size = 1, na.rm = TRUE) +
   scale_shape_manual(values = 16, name = NULL, na.translate = FALSE) +
+  # Legend order: domain, phylum, shared species
   guides(color = guide_legend(order = 1),
          fill  = guide_legend(order = 2, ncol = 2),
          shape = guide_legend(order = 3)) +
@@ -170,10 +227,12 @@ p <- p +
         axis.text       = element_blank(),
         axis.title      = element_blank(),
         axis.ticks      = element_blank())
-  
+
+p
 
 
-# ── 8. Save ────────────────────────────────────────────────────────────────────
+# ---- 8. Save -----------------------------------------------------------------
+
+# File name follows the sample, e.g. genome_tree_M000_dereplicated.png
 ggsave(paste0("genome_tree_", sample_names[sample_id], "_dereplicated.png"),
-       p, width = 14, height = 7, dpi = 300)
-
+       plot = p, width = 14, height = 7, dpi = 300)
