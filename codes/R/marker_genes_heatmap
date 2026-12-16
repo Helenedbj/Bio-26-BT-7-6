@@ -1,5 +1,5 @@
 #!/usr/bin/env Rscript
-# =============================================================================
+#  ---------------------------------------------------------------------------
 # Marker gene RPKM heatmap from mmlong2 BAMs + original DRAM outputs
 # (no dereplication, no new mapping)
 #
@@ -16,7 +16,6 @@
 # Before running, make a file with the total mapped reads per sample:
 #   samtools view -c -F 2308 1-NP.bam > total_mapped.txt
 # (see TOTAL_MAPPED below)
-# =============================================================================
 
 suppressPackageStartupMessages({
   library(data.table)
