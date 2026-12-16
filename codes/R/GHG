@@ -1,8 +1,6 @@
-# =============================================================================
 #  GHG analysis: CH4 and CO2 fluxes from peat soils (sites AB, HW, LW)
-# =============================================================================
-#
-#  Contents
+#  ---------------------------------------------------------------------------
+#  Workflow:
 #   0. Packages and setup
 #   1. Theme, colours and helper functions
 #   2. Flux data: import and cleaning
@@ -12,9 +10,6 @@
 #   6. Raw concentration data (one file per measurement)
 #   7. TG20 logger data
 #   8. Correlation: Bog-38 (MFD_g_1041749) vs. CH4 flux
-#
-# =============================================================================
-
 
 # ---- 0. Packages and setup --------------------------------------------------
 
@@ -261,107 +256,6 @@ p_co2e <- co2e_flux |>
 
 p_co2e
 save_plot(p_co2e, "ghg_co2e_flux.png")
-
-
-# ---- 6. Raw concentration data (one file per measurement) -------------------
-
-# NB: check "2026_0510_LB20_HWC2.csv" - all the others are "LP", so this may be
-# a typo in the file name. It must match the file on disk exactly.
-raw_files <- c(
-  "2026_0510_LP20_HWC1.csv",      "2026_0510_LB20_HWC2.csv",
-  "2026_0510_LP20_LWC1.csv",      "2026_0510_LP20_LWC2.csv",
-  "2026_1410_LP05_ABC1_igen.csv", "2026_1410_LP05_ABC2.csv",
-  "2026_1410_LP20_HWC1.csv",      "2026_1410_LP20_HWC2_ny.csv",
-  "2026_1410_LP20_LWC1.csv",      "2026_1410_LP20_LWC2.csv",
-  "2026_1910_LP05_ABC1.csv",      "2026_1910_LP05_ABC2.csv",
-  "2026_1910_LP20_HWC1.csv",      "2026_1910_LP20_HWC2.csv",
-  "2026_1910_LP20_LWC1.csv",      "2026_1910_LP20_LWC2.csv"
-)
-
-stopifnot(all(file.exists(raw_files)))  # fail early if a file name is wrong
-
-raw_names <- c("DOY", "DATE_TIME", "PA", "T_PA", "ALTITUDE", "SATELLITES",
-               "CH4_DRY", "CO2_DRY", "DIAGNOSTIC", "H2O", "TA", "TS_1",
-               "EC_2", "SWC_2", "TS_2", "ETIME")
-
-# Read one raw file
-read_site <- function(f, sep = ",", dec = ".", n_skip = 3) {
-  read_delim(
-    f,
-    delim          = sep,
-    skip           = n_skip,
-    col_names      = raw_names,
-    col_types      = "dcdddddddddddddd",
-    locale         = locale(decimal_mark = dec),
-    show_col_types = FALSE
-  ) |>
-    mutate(DATE_TIME = as_date(parse_date_time(DATE_TIME, orders = date_orders)))
-}
-
-glimpse(read_site(raw_files[1]))  # check a single file
-
-raw_long <- raw_files |>
-  set_names() |>
-  map(read_site) |>
-  list_rbind(names_to = "file") |>
-  mutate(
-    site       = str_extract(file, "[A-Z]{3}[0-9]"),  # e.g. "HWC1"
-    site_group = str_sub(site, 1, 2),                 # e.g. "HW" (same as flux data)
-    date       = factor(DATE_TIME),
-    .after = file
-  ) |>
-  pivot_longer(cols = where(is.numeric), names_to = "variable", values_to = "value")
-
-raw_ch4 <- raw_long |> filter(variable == "CH4_DRY")
-
-# --- Figures ---
-
-# Per site, faceted by date
-raw_ch4 |>
-  ggplot(aes(x = site_group, y = value)) +
-  geom_boxplot() +
-  labs(x = "Site", y = "CH4 (dry)") +
-  theme_classic() +
-  facet_wrap(~DATE_TIME)
-
-# Per site, coloured by collar
-raw_ch4 |>
-  ggplot(aes(x = site_group, y = value)) +
-  geom_boxplot(outlier.shape = NA) +
-  geom_jitter(aes(colour = site), width = 0.15, alpha = 0.3, size = 0.8) +
-  labs(x = "Site", y = "CH4 (dry)", colour = "Collar") +
-  theme_classic(base_size = 11)
-
-# Per date, coloured by site
-raw_ch4 |>
-  ggplot(aes(x = date, y = value)) +
-  geom_boxplot(outlier.shape = NA) +
-  geom_jitter(aes(colour = site_group), width = 0.15, alpha = 0.3, size = 0.8) +
-  scale_colour_manual(values = site_colours) +
-  labs(x = "Date", y = "CH4 (dry)", colour = "Site") +
-  theme_classic(base_size = 11)
-
-# --- Statistics ---
-
-# ANOVA on every raw data point
-# NB: pseudoreplication - each second is counted as an independent measurement,
-# so p-values are far too small. Shown for comparison only.
-raw_site_aov <- aov(value ~ site, data = raw_ch4)
-summary(raw_site_aov)
-TukeyHSD(raw_site_aov)
-
-# ANOVA on the mean per measurement (collar x date) - the correct unit
-raw_ch4_means <- raw_ch4 |>
-  group_by(site_group, site, date) |>
-  summarise(CH4_mean = mean(value, na.rm = TRUE), .groups = "drop")
-
-group_aov <- aov(CH4_mean ~ site_group, data = raw_ch4_means)
-summary(group_aov)
-TukeyHSD(group_aov)
-
-date_aov <- aov(CH4_mean ~ date, data = raw_ch4_means)
-summary(date_aov)
-TukeyHSD(date_aov)
 
 
 # ---- 7. TG20 logger data ----------------------------------------------------
