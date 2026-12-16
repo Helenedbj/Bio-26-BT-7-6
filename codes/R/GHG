@@ -35,42 +35,6 @@ date_orders <- c("dmy HMS", "dmy HM", "dmy", "ymd HMS", "ymd")
 
 # ---- 1. Theme, colours and helper functions ----------------------------------
 
-# Custom plot theme and colour palette, shared across all scripts
-peat_colors <- c(
-  "#4A6FA5", # slate blue
-  "#C47B8A", # dusty rose
-  "#7A9E7E", # sage green
-  "#B5A08A", # warm stone
-  "#5B9BAD", # soft teal
-  "#8A7FAD"  # muted lavender
-)
-
-# Uses `+` rather than `%+replace%`: replacing the root `text` element wipes its size/margin/etc. and makes ggplot2 throw errors.
-# NB: "Times New Roman" must be installed on the machine, otherwise R falls back to the default font with a warning.
-theme_all_you_can_peat <- function(base_size = 12) {
-  theme_minimal(base_size = base_size) +
-    theme(
-      text             = element_text(family = "Times New Roman", colour = "#2C2C2C"),
-      axis.title       = element_text(size = base_size * 1.5, colour = "black"),
-      axis.line        = element_line(colour = "black", linewidth = 0.5),
-      axis.text        = element_text(size = base_size * 1.5, colour = "black"),
-      axis.ticks       = element_line(colour = "#CCCCCC"),
-      panel.grid.major = element_line(colour = "#E8E8E8", linewidth = 0.4),
-      legend.title     = element_text(size = base_size * 1.8),
-      legend.text      = element_text(size = base_size * 1.5),
-      strip.text       = element_text(face = "bold", colour = "#444444")
-    )
-}
-scale_color_peat <- function(...) scale_color_manual(values = peat_colors, ...)
-scale_fill_peat  <- function(...) scale_fill_manual(values = peat_colors, ...)
-
-# Fixed colour per site, used in all figures
-site_colours <- c(AB = "sienna4", HW = "steelblue2", LW = "forestgreen")
-scale_site <- list(
-  scale_fill_manual(values = site_colours, name = "Site"),
-  scale_colour_manual(values = site_colours, name = "Site")
-)
-
 # Axis labels with sub- and superscripts
 lab_ch4  <- expression(CH[4]~flux~"["*nmol~m^-2~s^-1*"]")
 lab_co2  <- expression(CO[2]~flux~"["*mu*mol~m^-2~s^-1*"]")
