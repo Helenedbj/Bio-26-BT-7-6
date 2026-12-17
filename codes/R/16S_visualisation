@@ -272,8 +272,8 @@ plot_pcoa <- function(data, title) {
     scale_site
 }
 
-p_PCOA        <- plot_pcoa(dn_filtered,        "a")  # all samples
-p_PCOA_noSPAG <- plot_pcoa(dn_filtered_noSPAG, "b")  # without Sphagnum
+p_PCOA        <- plot_pcoa(dn_filtered,        "(a)")  # all samples
+p_PCOA_noSPAG <- plot_pcoa(dn_filtered_noSPAG, "(b)")  # without Sphagnum
 
 # Combine side by side with a shared legend
 p_PCOA_both <- (p_PCOA + p_PCOA_noSPAG) + plot_layout(guides = "collect")
