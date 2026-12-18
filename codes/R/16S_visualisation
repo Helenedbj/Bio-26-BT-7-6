@@ -5,24 +5,43 @@
 #    1. Load data and tidy metadata
 #    2. Explore data (metadata, taxonomy, read depth, rarefaction curves)
 #    3. Filtering, normalisation and rarefaction
-#    4. Alpha diversity (plots, normality check, Kruskal-Wallis tests)
-#    5. Beta diversity (PCoA, PERMANOVA, ANOSIM)
-#    6. Community composition (heatmaps, boxplot)
+#    4. Alpha diversity at GENUS level (plots, normality check, Kruskal-Wallis tests)
+#    5. Beta diversity at GENUS level (PCoA, PERMANOVA, ANOSIM)
+#    6. Community composition (heatmaps)
+#
+################################################################################
 
 # ---- 0. Setup ----------------------------------------------------------------
 
 # Install ampvis2 only if it is not already installed (avoids reinstalling every time the script is run).
-install.packages("remotes")
-remotes::install_github("kasperskytte/ampvis2", Ncpus = 4)
+#install.packages("remotes")
+#remotes::install_github("kasperskytte/ampvis2", Ncpus = 4)
 
 library(tidyverse)  # data wrangling + ggplot2
 library(patchwork)  # combine several ggplots into one figure
 library(ampvis2)    # loading, subsetting and plotting amplicon data
 library(permute)    # permutation designs (used by vegan)
-library(vegan)      # community ecology statistics (adonis2, anosim)
+library(vegan)      # community ecology statistics (diversity, adonis2, anosim)
 library(broom)      # turns test results into tidy data frames
 
-# The custom plot styling used below (theme_all_you_can_peat(), scale_site, scale_color_peat())
+# --- "Sphagnum" in italics, all other labels upright ---
+
+# For legends and axis labels (e.g. scale_color_peat(labels = italic_sphagnum))
+italic_sphagnum <- function(x) {
+  parse(text = ifelse(x == "Sphagnum",
+                      'italic("Sphagnum")',
+                      paste0('"', x, '"')))
+}
+
+# For facet strips: all strips bold (as in the theme), "Sphagnum" bold + italic.
+# Parsed labels ignore the theme's face = "bold", so bold is added here.
+italic_sphagnum_strip <- as_labeller(
+  function(x) ifelse(x == "Sphagnum",
+                     'bolditalic("Sphagnum")',
+                     paste0('bold("', x, '")')),
+  default = label_parsed
+)
+
 
 # ---- 1. Load data and tidy metadata ------------------------------------------
 
@@ -33,9 +52,9 @@ d_og <- amp_load(
 )
 
 # Rename sample types to more descriptive / consistent labels
-d_og$metadata$SampleType[d_og$metadata$SampleType == "S000"]  <- "A000"
+d_og$metadata$SampleType[d_og$metadata$SampleType == "S000"] <- "A000"
 d_og$metadata$SampleType[d_og$metadata$SampleType == "D200"] <- "A200"
-d_og$metadata$SampleType[d_og$metadata$SampleType == "SPAG"]  <- "Sphagnum"
+d_og$metadata$SampleType[d_og$metadata$SampleType == "SPAG"] <- "Sphagnum"
 
 # Convert the sampling date from text (dd/mm/yyyy) to a proper Date
 d_og$metadata$SampleDate <- as.Date(d_og$metadata$SampleDate, format = "%d/%m/%Y")
@@ -61,6 +80,12 @@ d_og$metadata %>%
 head(d_og$tax)   %>% knitr::kable()
 head(d_og$abund) %>% knitr::kable()
 
+# How are unclassified genera written in the taxonomy? ("", "g__" or NA)
+# Used to set the filter in genus_alpha_diversity() in section 4.
+d_og$tax %>%
+  count(Genus, sort = TRUE) %>%
+  head(10)
+
 # Total number of reads per sample (sequencing depth)
 colSums(d_og$abund)
 
@@ -69,22 +94,13 @@ colSums(d_og$abund)
 # If the curves flatten out, the sample has been sequenced deeply enough to capture most of its diversity.
 p_rare <- amp_rarecurve(d_og, color_by = "SampleType") +
   facet_wrap(~SampleSite, scales = "fixed") +
-  scale_color_peat(name = "SampleType") +
-  labs(x = "Number of observed ASVs") +
+  scale_color_peat(name = "SampleType", labels = italic_sphagnum) +
+  labs(y = "Number of mapped ASVs") +
   theme_all_you_can_peat()
 
 p_rare
 
 ggsave("rarecurves.png", plot = p_rare, dpi = 300, width = 15, height = 6)
-
-# --- Reads per sample ---
-# Quick visual check for samples with very low read counts.
-amp_alpha_diversity(d_og) %>%
-  ggplot() +
-  geom_point(aes(x = SampleID, y = Reads, colour = SampleSite)) +
-  facet_wrap(~SampleSite, scales = "free_x") +
-  theme_all_you_can_peat() +
-  theme(axis.text.x = element_text(angle = 90, size = 6, vjust = 0.5))
 
 
 # ---- 3. Filtering, normalisation and rarefaction -----------------------------
@@ -93,7 +109,10 @@ amp_alpha_diversity(d_og) %>%
 #
 #   d_filtered  : raw counts, samples with < 10,000 reads removed
 #   dn_filtered : same samples, converted to RELATIVE abundance (%)
-#                 -> used for beta diversity and composition plots
+#                 -> used for the composition plots (heatmaps)
+#   dg_filtered : same samples, summed to GENUS level, relative abundance (%)
+#                 -> used for beta diversity: PCoA, PERMANOVA, ANOSIM
+#                    (created at the end of this section)
 #   dr_filtered : same samples, RAREFIED (randomly subsampled) to equal depth
 #                 -> used for alpha diversity, since richness depends on depth
 
@@ -106,9 +125,14 @@ dn_filtered <- amp_subset_samples(d_og,
                                   normalise = TRUE)   # relative abundances
 
 # Rarefy to the lowest read count among the retained samples.
+# The depth is calculated from the data instead of typed in by hand, so it stays
+# correct if the filtering changes.
+rarefy_depth <- min(colSums(d_filtered$abund))
+rarefy_depth
+
 # set.seed() makes the random subsampling reproducible.
 set.seed(1)
-dr_filtered <- amp_rarefy(d_filtered, rarefy = 130427)
+dr_filtered <- amp_rarefy(d_filtered, rarefy = rarefy_depth)
 dr_filtered
 
 # Subsets used later
@@ -119,72 +143,148 @@ dn_filtered_SPAG   <- amp_subset_samples(dn_filtered, SampleType == "Sphagnum")
 d_filtered$metadata %>%
   count(SampleSite, SampleType)
 
+# --- Genus-level data ---
+# Sums the ASV counts per genus. ASVs without a genus assignment are dropped.
+# Returns a data frame with genera as rows and samples as columns.
+aggregate_genus <- function(data) {
+  data$abund %>%
+    rownames_to_column("OTU") %>%
+    left_join(select(data$tax, OTU, Genus), by = "OTU") %>%
+    mutate(Genus = str_trim(Genus)) %>%
+    filter(!is.na(Genus), !Genus %in% c("", "g__")) %>%   # drop ASVs without a genus
+    select(-OTU) %>%
+    group_by(Genus) %>%
+    summarise(across(everything(), sum), .groups = "drop") %>%
+    column_to_rownames("Genus")
+}
 
-# ---- 4. Alpha diversity ------------------------------------------------------
+# Turns an ampvis2 object into a genus-level ampvis2 object: each "OTU" is now
+# a genus, and abundances are relative (%) among the genus-assigned reads.
+# This lets ampvis2 functions such as amp_ordinate() work at genus level.
+amp_genus_level <- function(data) {
+  genus_abund <- aggregate_genus(data)
+  genus_abund <- sweep(genus_abund, 2, colSums(genus_abund), "/") * 100
 
-# Calculates Shannon indices for each sample, based on the rarefied data.
-alpha_df <- amp_alpha_diversity(dr_filtered)
+  genus_tax <- data$tax %>%
+    mutate(Genus = str_trim(Genus)) %>%
+    filter(Genus %in% rownames(genus_abund)) %>%
+    distinct(Genus, .keep_all = TRUE) %>%   # one taxonomy row per genus
+    mutate(Species = "", OTU = Genus) %>%
+    as.data.frame()
+  rownames(genus_tax) <- genus_tax$OTU
+  genus_tax <- genus_tax[rownames(genus_abund), ]
 
-# --- 4a. Plots ---
+  data$abund  <- genus_abund
+  data$tax    <- genus_tax
+  data$refseq <- NULL   # ASV sequences no longer match the genus rows
+  data
+}
+
+# Genus-level relative abundances (from raw counts), used for the PCoA
+dg_filtered        <- amp_genus_level(d_filtered)
+dg_filtered_noSPAG <- amp_genus_level(amp_subset_samples(d_filtered, SampleType != "Sphagnum"))
+
+nrow(dg_filtered$abund)  # number of genera
+
+
+# ---- 4. Alpha diversity (genus level) ----------------------------------------
+
+# amp_alpha_diversity() works on ASVs. To get the Shannon index of GENERA, the
+# ASV counts are first summed per genus, and Shannon is then calculated on that
+# genus table with vegan (which is also what ampvis2 uses internally).
+# ASVs without a genus assignment are removed before calculating.
+#
+# Returns the metadata plus:
+#   Reads_genus : reads assigned to a genus (used in the calculation)
+#   Shannon     : Shannon index at genus level (natural log)
+
+genus_alpha_diversity <- function(data) {
+  genus_counts <- t(aggregate_genus(data))   # vegan needs samples as rows
+  
+  genus_div <- tibble(
+    SampleID    = rownames(genus_counts),
+    Reads_genus = rowSums(genus_counts),
+    Shannon     = diversity(genus_counts, index = "shannon")
+  )
+  
+  data$metadata %>%
+    mutate(SampleID = as.character(SampleID)) %>%
+    left_join(genus_div, by = "SampleID")
+}
+
+# Genus-level alpha diversity of the rarefied data
+alpha_df <- genus_alpha_diversity(dr_filtered)
+
+# Every sample should have a value. If not, the sample IDs did not match.
+stopifnot(!anyNA(alpha_df$Shannon))
+
+# Share of the rarefied reads that could be assigned to a genus
+summary(alpha_df$Reads_genus / rarefy_depth)
+
+# --- 4a. Plot ---
 p_shan <- alpha_df %>%
   ggplot() +
   geom_point(aes(x = SampleSite,
                  y = Shannon,
                  colour = SampleSite),
              size = 3) +
-  facet_grid(~SampleType, scales = "free_x", space = "free", axes = "all_y") +
+  facet_grid(~SampleType, scales = "free_x", space = "free", axes = "all_y",
+             labeller = italic_sphagnum_strip) +   # bold strips, Sphagnum bold + italic
   theme_all_you_can_peat() +
   theme(
     axis.text.x = element_text(angle = 0, size = 12, vjust = 0.5),
-    strip.text = element_text(size = 14)
+    strip.text  = element_text(size = 14)
   ) +
   xlab("") +
-  ylab("Shannon Index") +
+  ylab("Shannon Index (genus level)") +
   scale_site
 
 p_shan
 
-ggsave("alphadiversity_shannon.png", plot = p_alpha, dpi = 300, width = 15, height = 6)
+ggsave("alphadiversity_shannon_genus.png", plot = p_shan, dpi = 300, width = 15, height = 6)
 
-# Summary table of richness per site and sample type
+# Summary table of genus-level Shannon per site and sample type
 alpha_df %>%
   group_by(SampleType, SampleSite) %>%
-  summarise(n_samples = n(),
-            mean_ASVs = mean(uniqueOTUs),
-            sd_ASVs   = sd(uniqueOTUs),
-            min_ASVs  = min(uniqueOTUs),
-            max_ASVs  = max(uniqueOTUs),
-            .groups   = "drop")
+  summarise(n_samples    = n(),
+            mean_Shannon = mean(Shannon),
+            sd_Shannon   = sd(Shannon),
+            min_Shannon  = min(Shannon),
+            max_Shannon  = max(Shannon),
+            .groups      = "drop")
 
 # --- 4b. Rarefied vs. non-rarefied ---
-# Compares Shannon diversity with and without rarefaction, to show whether differences in sequencing depth affect the result.
-p_ad_rare <- ggplot(alpha_df) +
-  geom_boxplot(aes(x = SampleType, y = Shannon, colour = SampleSite)) +
-  facet_grid(~SampleSite, scales = "free_x", space = "free") +
-  theme_all_you_can_peat() +
-  theme(axis.text.x = element_text(angle = 90, size = 6, vjust = 0.5)) +
-  ggtitle("Rarefied")
+# Compares genus-level Shannon diversity with and without rarefaction, to show whether differences in sequencing depth affect the result.
+plot_rare_compare <- function(df, title) {
+  ggplot(df) +
+    geom_boxplot(aes(x = SampleType, y = Shannon, colour = SampleSite)) +
+    facet_grid(~SampleSite, scales = "free_x", space = "free") +
+    scale_x_discrete(labels = italic_sphagnum) +   # Sphagnum in italics
+    theme_all_you_can_peat() +
+    theme(axis.text.x = element_text(angle = 90, size = 10, vjust = 0.5)) +
+    ylab("Shannon Index (genus level)") +
+    ggtitle(title) +
+    scale_site
+}
 
-p_ad_filt <- ggplot(amp_alpha_diversity(d_filtered)) +
-  geom_boxplot(aes(x = SampleType, y = Shannon, colour = SampleSite)) +
-  facet_grid(~SampleSite, scales = "free_x", space = "free") +
-  theme_all_you_can_peat() +
-  theme(axis.text.x = element_text(angle = 90, size = 6, vjust = 0.5)) +
-  ggtitle("Non-rarefied")
+p_ad_rare <- plot_rare_compare(alpha_df,                           "Rarefied")
+p_ad_filt <- plot_rare_compare(genus_alpha_diversity(d_filtered), "Non-rarefied")
 
-p_rare_vs_filt <- p_ad_rare / p_ad_filt
+p_rare_vs_filt <- p_ad_rare / p_ad_filt + plot_layout(guides = "collect")
 p_rare_vs_filt
 
 ggsave("rarefied_vs_non-rarefied.png", plot = p_rare_vs_filt,
-       dpi = 300, width = 15, height = 6)
+       dpi = 300, width = 15, height = 10)
 
 # --- 4c. Normality check ---
-# Reshape to long format: one row per sample per diversity index.
+# Reshape to long format (only Shannon here; the code below also works if more
+# indices are added to genus_alpha_diversity() and listed in cols).
 alpha_df_long <- alpha_df %>%
-  pivot_longer(cols = c(uniqueOTUs, Shannon, Simpson),
+  pivot_longer(cols = Shannon,
                names_to = "index", values_to = "value")
 
 # Shapiro-Wilk test: p < 0.05 means the data are NOT normally distributed, which justifies using non-parametric tests (Kruskal-Wallis) below.
+# Note: this tests all samples pooled per index, not each group separately.
 shapiro_labels <- alpha_df_long %>%
   group_by(index) %>%
   summarise(shapiro_p = shapiro.test(value)$p.value) %>%
@@ -212,7 +312,7 @@ p_hist <- alpha_df_long %>%
 p_normality <- p_qq / p_hist
 p_normality
 
-ggsave("qqplot.png", plot = p_normality, dpi = 300, width = 15, height = 6)
+ggsave("qqplot.png", plot = p_normality, dpi = 300, width = 15, height = 10)
 
 # --- 4d. Kruskal-Wallis tests ---
 # Non-parametric test of whether groups differ in diversity.
@@ -234,7 +334,7 @@ sampletype_kw <- alpha_df_long %>%
 
 sampletype_kw %>%
   mutate(across(c(p.value, p.adj.BH), ~ signif(.x, 3))) %>%
-  knitr::kable(caption = "Kruskal-Wallis: AB vs HW vs LW within each SampleType")
+  knitr::kable(caption = "Kruskal-Wallis (genus level): AB vs HW vs LW within each SampleType")
 
 # Sample types (A000 vs A200 vs Sphagnum) compared within each site
 samplesite_kw <- alpha_df_long %>%
@@ -250,13 +350,13 @@ samplesite_kw <- alpha_df_long %>%
 
 samplesite_kw %>%
   mutate(across(c(p.value, p.adj.BH), ~ signif(.x, 3))) %>%
-  knitr::kable(caption = "Kruskal-Wallis: A000 vs A200 vs Sphagnum within each SampleSite")
+  knitr::kable(caption = "Kruskal-Wallis (genus level): A000 vs A200 vs Sphagnum within each SampleSite")
 
 
 # ---- 5. Beta diversity -------------------------------------------------------
 
-# --- 5a. PCoA ---
-# Principal Coordinates Analysis on Bray-Curtis dissimilarities (relative abundances). Samples close together have similar community composition.
+# --- 5a. PCoA (genus level) ---
+# Principal Coordinates Analysis on Bray-Curtis dissimilarities of genus-level relative abundances. Samples close together have similar community composition.
 # Ellipses show the 95% confidence region for each site.
 plot_pcoa <- function(data, title) {
   amp_ordinate(data            = data,
@@ -267,42 +367,51 @@ plot_pcoa <- function(data, title) {
                sample_shape_by = "SampleType") +
     stat_ellipse(aes(color = SampleSite, fill = SampleSite, group = SampleSite),
                  geom = "polygon", alpha = 0.15, level = 0.95, linewidth = 0.5) +
+    scale_shape_discrete(name = "SampleType", labels = italic_sphagnum) +  # Sphagnum in italics
+    coord_cartesian() +                 # replaces ampvis2's fixed axis ratio, so panels can be sized equally
     theme_all_you_can_peat() +
+    theme(aspect.ratio = 1) +           # square panels -> both PCoA plots get the same size
     ggtitle(title) +
     scale_site
 }
 
-p_PCOA        <- plot_pcoa(dn_filtered,        "(a)")  # all samples
-p_PCOA_noSPAG <- plot_pcoa(dn_filtered_noSPAG, "(b)")  # without Sphagnum
+p_PCOA        <- plot_pcoa(dg_filtered,        "(a)")  # all samples, genus level
+p_PCOA_noSPAG <- plot_pcoa(dg_filtered_noSPAG, "(b)")  # without Sphagnum, genus level
 
 # Combine side by side with a shared legend
-p_PCOA_both <- (p_PCOA + p_PCOA_noSPAG) + plot_layout(guides = "collect")
+p_PCOA_both <- (p_PCOA + p_PCOA_noSPAG) +
+  plot_layout(guides = "collect", widths = c(1, 1))   # equal width for both panels
 p_PCOA_both
 
-ggsave("PCoA_spag_nospag.png", plot = p_PCOA_both, dpi = 300, width = 15, height = 6)
+ggsave("PCoA_genus_spag_nospag.png", plot = p_PCOA_both, dpi = 300, width = 15, height = 7)
 
-# --- 5b. PERMANOVA (adonis2) ---
+# --- 5b. PERMANOVA (adonis2, genus level) ---
 # Tests whether community composition differs between groups.
 # R2 = proportion of variation explained; Pr(>F) = p-value.
+# Uses the same genus-level relative abundances as the PCoA.
 # vegan expects samples as rows, so the abundance table is transposed.
-otu_table <- t(dn_filtered$abund)
-metadata  <- dn_filtered$metadata
+genus_table <- t(dg_filtered$abund)
+metadata    <- dg_filtered$metadata
 
-nrow(otu_table)  # number of samples in the test
+# Rows of the abundance table and metadata must be in the same sample order
+stopifnot(identical(rownames(genus_table), as.character(metadata$SampleID)))
+
+nrow(genus_table)  # number of samples in the test
+ncol(genus_table)  # number of genera
 
 set.seed(1)
-adonis2(otu_table ~ SampleSite,              data = metadata, method = "bray")
-adonis2(otu_table ~ SampleType,              data = metadata, method = "bray")
-adonis2(otu_table ~ SampleSite * SampleType, data = metadata, method = "bray")
+adonis2(genus_table ~ SampleSite,              data = metadata, method = "bray")
+adonis2(genus_table ~ SampleType,              data = metadata, method = "bray")
+adonis2(genus_table ~ SampleSite * SampleType, data = metadata, method = "bray")
 # Note: with the interaction model, terms are tested sequentially by default.
 # Add `by = "margin"` to test each term while accounting for the others.
 
-# --- 5c. ANOSIM ---
+# --- 5c. ANOSIM (genus level) ---
 # R close to 1 = groups are well separated,
 # R close to 0 = no difference between groups.
 set.seed(1)
-anosim(otu_table, metadata$SampleSite, distance = "bray")
-anosim(otu_table, metadata$SampleType, distance = "bray")
+anosim(genus_table, metadata$SampleSite, distance = "bray")
+anosim(genus_table, metadata$SampleType, distance = "bray")
 
 
 # ---- 6. Community composition ------------------------------------------------
@@ -355,4 +464,3 @@ p_genus_noSPAG
 
 ggsave("heatmap_genus_30_spag.png",   plot = p_genus,        dpi = 300, width = 15, height = 15)
 ggsave("heatmap_genus_30_nospag.png", plot = p_genus_noSPAG, dpi = 300, width = 15, height = 15)
-
